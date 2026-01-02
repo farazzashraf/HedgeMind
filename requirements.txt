@@ -1,0 +1,25 @@
+adalflow 
+tiktoken 
+gitpython 
+fastapi 
+uvicorn 
+openai 
+requests 
+types-requests 
+aiohttp 
+google-generativeai 
+faiss-cpu 
+langid 
+jinja2 
+python-dotenv 
+ollama 
+boto3 
+websockets 
+azure-identity 
+azure-core 
+mlflow 
+groq
+pypdf
+streamlit
+python-dotenv
+# 4. Copy the Engine (The 'api' folder you extracted)
