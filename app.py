@@ -5,11 +5,13 @@ import logging
 import glob
 import time
 from groq import Groq
+from openai import OpenAI   
 from dotenv import load_dotenv
 from io import BytesIO
 from adalflow.core.types import Document
 from typing import Dict, Any
 from adalflow.core.types import Document, List
+from api.config import configs
 
 # --- IMPORTS ---
 from api.data_pipeline import DatabaseManager
@@ -292,6 +294,17 @@ api.data_pipeline.read_all_documents = enhanced_read_all_documents
 st.sidebar.title("🎓 Graduate Assessment")
 google_key = os.environ.get("GOOGLE_API_KEY")
 groq_key = os.environ.get("GROQ_API_KEY")
+openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+
+# Initialize OpenRouter client
+if openrouter_key:
+    openrouter_client = OpenAI(
+        base_url="https://openrouter.ai/api/v1",
+        api_key=openrouter_key
+    )
+else:
+    st.sidebar.error("⚠️ OPENROUTER_API_KEY not found in environment!")
+    openrouter_client = None
 
 # Sidebar info
 with st.sidebar:
@@ -391,15 +404,42 @@ elif st.session_state.get('ingestion_complete') and 'blueprint' not in st.sessio
     st.subheader("🏗️ Phase 2: Skills Analysis")
     st.caption("Analyzing technical capabilities and project complexity...")
     
+    docs = st.session_state.docs
+    
+    # 1. Filter and Prepare Data
+    config_files = [d for d in docs if d.meta_data.get('type') in ['json', 'yaml', 'yml', 'toml', 'xml', 'env']]
+    readme_obj = next((d for d in docs if 'README' in d.meta_data['file_path']), None)
+    
+    # --- NEW: SAVE ARCHITECT CONTEXT FOR LATER ---
+    st.session_state.architect_context = {
+        "total_scanned": len(docs),
+        "config_files_used": [d.meta_data['file_path'] for d in config_files],
+        "readme_used": readme_obj.meta_data['file_path'] if readme_obj else "None",
+        "file_tree_snapshot": [d.meta_data['file_path'] for d in docs]
+    }
+    
+    # Context Inspector UI (Visual Only)
+    with st.expander("👁️ See What the AI is Reading", expanded=True):
+        total_tokens = sum([d.meta_data.get('token_count', 0) for d in docs])
+        
+        unique_files = {d.meta_data['file_path'] for d in st.session_state.docs}
+        unique_files_count = len(unique_files)
+        
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Total Files", unique_files_count)
+        c2.metric("Config Files", len(config_files))
+        c3.metric("Readme Found", "Yes" if readme_obj else "No")
+        
+        st.caption("The Architect is reading the File Tree, all Config files, and the README to build the blueprint.")
+    
     with st.container(border=True):
         container = st.empty()
     
-    docs = st.session_state.docs
     file_tree = "\n".join([d.meta_data['file_path'] for d in docs])
     config = "\n".join([f"--- {d.meta_data['file_path']} ---\n{d.text[:1000]}" for d in docs if d.meta_data.get('type') == 'config'])
     readme = next((d.text for d in docs if 'README' in d.meta_data['file_path']), "No README")
     
-    client = Groq(api_key=groq_key)
+    client = openrouter_client
     workflow = AgentWorkflow(client)
     
     st.session_state.blueprint = workflow.agent_architect(file_tree, config, readme, container)
@@ -415,7 +455,8 @@ elif 'blueprint' in st.session_state and 'questions' not in st.session_state:
     with st.container(border=True):
         container = st.empty()
     
-    client = Groq(api_key=groq_key)
+    # client = Groq(api_key=groq_key)
+    client = openrouter_client
     workflow = AgentWorkflow(client)
     
     st.session_state.questions = workflow.agent_detective(st.session_state.blueprint, container)
@@ -439,7 +480,9 @@ elif 'questions' in st.session_state and 'evidence' not in st.session_state:
         with st.container(border=True):
             stream_container = st.empty()
     
-    client = Groq(api_key=groq_key)
+    # client = Groq(api_key=groq_key)
+    client = openrouter_client
+    
     workflow = AgentWorkflow(client)
     
     ev, files = workflow.agent_analyst(
@@ -464,7 +507,9 @@ elif 'evidence' in st.session_state and 'final_report' not in st.session_state:
     with st.container(border=True):
         container = st.empty()
     
-    client = Groq(api_key=groq_key)
+    # client = Groq(api_key=groq_key)
+    client = openrouter_client
+    
     workflow = AgentWorkflow(client)
     
     st.session_state.final_report = workflow.agent_reporter(
@@ -485,12 +530,15 @@ elif 'final_report' in st.session_state:
     elapsed = st.session_state.get('end_time', time.time()) - st.session_state.get('start_time', time.time())
     elapsed_str = f"{int(elapsed // 60)}m {int(elapsed % 60)}s"
     
+    unique_files = {d.meta_data['file_path'] for d in st.session_state.docs}
+    unique_files_count = len(unique_files)
+    
     # Key Metrics
     st.subheader("📊 Graduate Skill Assessment")
     c1, c2, c3, c4 = st.columns(4)
     
     with c1:
-        st.metric("Portfolio Files", len(st.session_state.docs))
+        st.metric("Portfolio Files", unique_files_count)
     with c2:
         st.metric("Skills Assessed", len(st.session_state.questions))
     with c3:
@@ -540,8 +588,47 @@ elif 'final_report' in st.session_state:
         st.markdown(report_text)
 
     with tab2:
-        st.subheader("🗂️ Code Files Reviewed")
-        st.caption("Files analyzed to assess the graduate's skills:")
+        st.subheader("🗂️ Audit Trail: Files Reviewed")
+        st.caption("Transparency report on exactly which files were consumed by the AI agents.")
+        
+        # --- NEW SECTION: ARCHITECT'S VIEW ---
+        if 'architect_context' in st.session_state:
+            arch_ctx = st.session_state.architect_context
+            
+            with st.expander("🏗️ Phase 2: Architect's Scope (Structure & Config)", expanded=False):
+                st.info(f"The Architect Agent scanned **{arch_ctx['total_scanned']} files** to understand the project structure.")
+                
+                # 1. High Level Context
+                c1, c2 = st.columns(2)
+                with c1:
+                    st.markdown("**⚙️ Configuration Files Read:**")
+                    if arch_ctx['config_files_used']:
+                        for f in arch_ctx['config_files_used']:
+                            st.code(f, language="bash")
+                    else:
+                        st.caption("No specific config files identified.")
+                
+                with c2:
+                    st.markdown("**📖 Documentation Read:**")
+                    st.code(arch_ctx['readme_used'], language="bash")
+
+                # 2. THE FULL FILE MAP (The Update You Asked For)
+                st.divider()
+                st.markdown("**📂 Full Architecture Map:**")
+                st.caption("The exact file tree the Architect used to judge project complexity.")
+                
+                # Join the list into a single string for display
+                full_tree_str = "\n".join(arch_ctx['file_tree_snapshot'])
+                
+                # Show inside a scrolling code block
+                st.code(full_tree_str, language="text")
+        # -------------------------------------
+
+        st.divider()
+
+        # --- EXISTING SECTION: ANALYST'S VIEW ---
+        st.markdown("### 🕵️ Phase 4: Evidence Analyst's Deep Dive")
+        st.caption("These files were specifically read to find proof for the assessment questions.")
         
         files = sorted(list(st.session_state.files_used))
         
@@ -551,31 +638,27 @@ elif 'final_report' in st.session_state:
             ext = f.split('.')[-1] if '.' in f else 'unknown'
             file_types[ext] = file_types.get(ext, 0) + 1
         
-        st.markdown("**File Type Distribution:**")
-        cols = st.columns(min(len(file_types), 5))
-        for i, (ext, count) in enumerate(sorted(file_types.items(), key=lambda x: x[1], reverse=True)[:5]):
+        # Visual Badges
+        cols = st.columns(min(len(file_types), 6))
+        for i, (ext, count) in enumerate(sorted(file_types.items(), key=lambda x: x[1], reverse=True)[:6]):
             with cols[i]:
                 st.metric(f".{ext}", count)
         
-        st.divider()
-        
-        # Collapsible file list
-        with st.expander(f"📋 View All {len(files)} Files", expanded=False):
+        # Full List
+        with st.container(border=True):
             for f in files:
                 st.code(f, language="bash")
         
         st.divider()
         
-        # Raw evidence
-        st.subheader("📜 Detailed Skill Evidence")
-        st.caption("Complete analysis of code quality and skill demonstrations")
+        st.subheader("📜 Raw Evidence Snippets")
         st.text_area(
             "Evidence Details", 
             st.session_state.evidence, 
-            height=400,
+            height=300,
             label_visibility="collapsed"
         )
-
+        
     with tab3:
         st.subheader("🏗️ Technical Skills Profile")
         st.caption("Initial analysis of the graduate's technical capabilities")

@@ -60,46 +60,137 @@ class AgentWorkflow:
     def __init__(self, client, model="llama-3.3-70b-versatile"):
         self.client = client
         self.model = model
+        self.reasoning_model = "tngtech/deepseek-r1t2-chimera:free"
+        self.supported_model = "openai/gpt-oss-120b"
         
-        self.supported_models = "openai/gpt-oss-120b"
+        # 2. If #1 fails, use this (Mistral)
+        self.fallback_model = "mistralai/devstral-2512:free"
+        
+    def _make_api_call(self, model_id, system_prompt, user_prompt, temperature, json_mode=False):
+        """Helper to create the stream object"""
+        
+        # Prepare kwargs
+        params = {
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt}
+            ],
+            "model": model_id,
+            "temperature": temperature,
+            "stream": True,
+            "max_tokens": 4096,
+            "seed": 42  # 🟢 NEW: Ensures consistent grading
+        }
+
+        # 🟢 NEW: Enable JSON mode only for agents that need it
+        # Note: Not all OSS models support this flag, so we wrap it safely
+        if json_mode:
+            params["response_format"] = {"type": "json_object"}
+
+        return self.client.chat.completions.create(**params)
 
     def stream_llm(self, system_prompt, user_prompt, status_placeholder, label="Thinking...", temperature=0.1, model_override=None):
-        """Streams response to the UI in real-time with clean formatting"""
+        """
+        Streams response with Automatic Fallback logic.
+        """
         
+        # Determine initial target model
         target_model = model_override if model_override else self.model
         
-        print(f"Using model: {target_model}")
+        # Debug Log
+        print(f"🤖 AGENT: Attempting with {target_model}...")
         
+        stream = None
+        current_model_name = target_model
+
         try:
-            stream = self.client.chat.completions.create(
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
-                ],
-                model=target_model,
-                temperature=temperature,
-                seed=42,
-                stream=True,
-                max_tokens=4096
-            )
+            # 🟢 ATTEMPT 1: Primary Model
+            stream = self._make_api_call(target_model, system_prompt, user_prompt, temperature)
             
+        except Exception as e:
+            # 🔴 FAILURE: Primary failed
+            error_msg = str(e)
+            print(f"⚠️ Primary model {target_model} failed: {error_msg}")
+            
+            # Check if we should try fallback (only if we were using the reasoning model)
+            if target_model == self.reasoning_model:
+                print(f"🔄 Switching to Fallback: {self.fallback_model}")
+                if status_placeholder:
+                    status_placeholder.warning(f"Primary AI busy. Switching to Mistral...")
+                
+                try:
+                    # 🟢 ATTEMPT 2: Fallback Model (Mistral)
+                    target_model = self.fallback_model
+                    current_model_name = self.fallback_model
+                    stream = self._make_api_call(target_model, system_prompt, user_prompt, temperature)
+                except Exception as e2:
+                    # Double Failure
+                    logger.error(f"Fallback failed: {e2}")
+                    if status_placeholder:
+                        status_placeholder.error("❌ Both AI models failed. Please try again.")
+                    return "Error: AI Service Unavailable."
+            else:
+                # If it wasn't the reasoning model (e.g. Llama failed), just report error
+                if status_placeholder:
+                    status_placeholder.error(f"AI Error: {error_msg}")
+                return f"Error: {error_msg}"
+
+        # Process the valid stream (from either primary or fallback)
+        try:
             full_response = ""
             for chunk in stream:
                 content = chunk.choices[0].delta.content
                 if content:
                     full_response += content
                     if status_placeholder:
-                        status_placeholder.info(f"**{label}**\n\n{full_response}")
+                        # Update UI with current status
+                        status_placeholder.info(f"**{label}**\n*(Brain: {current_model_name})*\n\n{full_response}")
             
             if status_placeholder:
                 status_placeholder.success(f"**{label}**\n\n{full_response}")
             return full_response
             
         except Exception as e:
-            logger.error(f"Stream error: {e}")
-            if status_placeholder:
-                status_placeholder.error(f"⚠️ Stream Error: {e}")
-            return f"⚠️ Stream Error: {e}"
+            logger.error(f"Stream consumption error: {e}")
+            return f"Error reading stream: {e}"
+
+    # def stream_llm(self, system_prompt, user_prompt, status_placeholder, label="Thinking...", temperature=0.1, model_override=None):
+    #     """Streams response to the UI in real-time with clean formatting"""
+        
+    #     target_model = model_override if model_override else self.model
+        
+    #     print(f"Using model: {target_model}")
+        
+    #     try:
+    #         stream = self.client.chat.completions.create(
+    #             messages=[
+    #                 {"role": "system", "content": system_prompt},
+    #                 {"role": "user", "content": user_prompt}
+    #             ],
+    #             model=target_model,
+    #             temperature=temperature,
+    #             seed=42,
+    #             stream=True,
+    #             # max_tokens=4096
+    #         )
+            
+    #         full_response = ""
+    #         for chunk in stream:
+    #             content = chunk.choices[0].delta.content
+    #             if content:
+    #                 full_response += content
+    #                 if status_placeholder:
+    #                     status_placeholder.info(f"**{label}**\n\n{full_response}")
+            
+    #         if status_placeholder:
+    #             status_placeholder.success(f"**{label}**\n\n{full_response}")
+    #         return full_response
+            
+        # except Exception as e:
+        #     logger.error(f"Stream error: {e}")
+        #     if status_placeholder:
+        #         status_placeholder.error(f"⚠️ Stream Error: {e}")
+        #     return f"⚠️ Stream Error: {e}"
 
     # --- AGENT METHODS (REPURPOSED FOR SKILL ASSESSMENT) ---
 
@@ -109,7 +200,9 @@ class AgentWorkflow:
         """
         system = """You are a Senior Technical Recruiter and Portfolio Analyst for a freelance talent platform.
 
-Your goal: Analyze this graduate's portfolio project to assess their technical skills and readiness for freelance work.
+Your goal: Analyze this candidate's portfolio project to assess their technical skills and readiness for freelance work.
+
+Evaluate the project as a complete portfolio artifact, not as a code review.
 
 Focus on:
 - What technologies and frameworks they've used (frontend, backend, database, etc.)
@@ -126,7 +219,7 @@ Output a "Technical Skills Profile" in markdown with:
 - **Notable Strengths**: What stands out positively
 - **First Impressions**: Is this someone who can deliver client work?
 
-Be objective and constructive. This will help clients decide if this graduate fits their needs."""
+Be objective and constructive. This will help clients decide if this candidate fits their needs."""
         
         prompt = f"""PORTFOLIO PROJECT STRUCTURE:
 {file_tree}
@@ -135,48 +228,44 @@ CONFIGURATION FILES:
 {config_files}
 
 PROJECT README:
-{readme[:5000]}
+{readme}
 
-Analyze this graduate's portfolio project and create their Technical Skills Profile."""
+Analyze this candidate's portfolio project and create their Technical Skills Profile."""
         
-        return self.stream_llm(system, prompt, ui_container, label="🏗️ Analyzing portfolio project...")
+        return self.stream_llm(system, prompt, ui_container, label="🏗️ Analyzing portfolio project...", temperature=0.0, model_override=self.supported_model)
 
     def agent_detective(self, blueprint: str, ui_container):
         """
         Skill Detective: Generates targeted questions to assess the graduate's capabilities
         """
-        system = """You are a Technical Interviewer assessing a graduate's freelance readiness.
+        system = """You are a Portfolio Evaluation Reasoning Engine.
 
-Based on their portfolio project analysis, generate questions that needed to evaluate:
+Your task is to DERIVE assessment questions by logically analyzing the given Technical Skills Profile.
 
-1. **Code Quality** (3-4 questions):
-   - Error handling, validation, edge cases
-   - Code organization and maintainability
-   - Best practices and design patterns
+Rules:
+- Think step by step internally before producing output.
+- Each question must map to observable signals in the portfolio project.
+- Avoid generic, opinion-based, or purely theoretical questions.
+- Prefer questions that assess real-world project readiness.
 
-2. **Technical Depth** (3-4 questions):
-   - Understanding of chosen frameworks/libraries
-   - Database design and optimization
-   - API design and security
+Question categories (strict):
+1. Portfolio & Project Quality
+2. Technical Depth & Understanding
+3. Professional Engineering Practices
+4. Problem Solving, Scalability & Decision-Making
 
-3. **Professional Skills** (3-4 questions):
-   - Testing and quality assurance
-   - Documentation and code comments
-   - Version control and collaboration
-   - Deployment and production readiness
-
-4. **Problem-Solving** (2-3 questions):
-   - How they handle complex requirements
-   - Scalability considerations
-   - Performance optimization
-
-Return ONLY a JSON array of question strings. No markdown, no explanations.
-Example: ["How does this project handle authentication errors?", "What testing approach was used?"]"""
+Output rules:
+- Return ONLY a JSON array of strings.
+- No markdown.
+- No explanations.
+- No numbering.
+"""
         
         prompt = f"""TECHNICAL SKILLS PROFILE:
 {blueprint}
 
-Generate questions to assess this graduate's skill level and freelance readiness.
+Generate questions to assess this candidate
+'s skill level and freelance readiness.
 Return ONLY a JSON array of strings."""
         
         response = self.stream_llm(
@@ -184,8 +273,8 @@ Return ONLY a JSON array of strings."""
             prompt, 
             ui_container, 
             label="🕵️ Generating skill assessment questions...", 
-            temperature=0.0,
-            model_override=self.supported_models
+            temperature=0.2,
+            model_override=self.reasoning_model
         )
         
         try:
@@ -254,18 +343,39 @@ Return ONLY a JSON array of strings."""
         full_context = "\n".join(context_parts)
         
         # Skill Analysis
-        system = """You are a Reviewer evaluating a graduate's portfolio for client-facing work.
+        system = """You are a Portfolio Evidence Reasoning Model.
 
-Your job: Answer the assessment questions with CONCRETE EVIDENCE from their portfolio.
+Your role is NOT to review code quality in isolation.
+Your role is to evaluate the OVERALL PROJECT QUALITY and readiness for client delivery.
 
-For each question, provide:
-1. ✅ STRENGTH or ⚠️ CONCERN or ❌ MISSING
-2. Evidence from the portfolio (cite file names and show examples)
-3. Brief explanation of what this means for their skill level
-4. Impact on freelance readiness (Can they handle client projects?)
+Process you MUST follow internally:
+1. For each question, identify concrete portfolio signals.
+2. Classify the signal as Strength, Concern, or Missing.
+3. Base conclusions only on observable evidence.
+4. Translate findings into client-facing readiness impact.
 
-Be honest but constructive. If something is missing, note it as a learning opportunity.
-Format as a "Skill Evidence Report" with clear sections."""
+Output format for EACH question:
+
+## Question
+<question text>
+
+Status: ✅ STRENGTH | ⚠️ CONCERN | ❌ MISSING
+
+Portfolio Evidence:
+- File / Area: <path or component>
+- Observation: <what the project demonstrates>
+
+Project Interpretation:
+- What this says about project maturity and execution quality
+
+Freelance Impact:
+- What this means for delivering real client projects
+
+Rules:
+- No speculation.
+- No assumptions beyond evidence.
+- Missing evidence must be clearly labeled.
+"""
         
         prompt = f"""TECHNICAL SKILLS PROFILE:
 {blueprint}
@@ -274,7 +384,7 @@ ASSESSMENT QUESTIONS:
 {json.dumps(questions, indent=2)}
 
 EVIDENCE FROM PORTFOLIO:
-{full_context[:20000]}
+{full_context}
 
 Analyze the portfolio and answer each question with evidence. Focus on what this tells us about their ability to deliver for clients."""
         
@@ -282,7 +392,9 @@ Analyze the portfolio and answer each question with evidence. Focus on what this
             system, 
             prompt, 
             stream_container, 
-            label="👨‍⚖️ Analyzing portfolio quality and skill evidence..."
+            label="👨‍⚖️ Analyzing portfolio quality and skill evidence...",
+            model_override=self.reasoning_model,
+            temperature=0.0
         )
         
         return analysis, seen_files
@@ -292,6 +404,9 @@ Analyze the portfolio and answer each question with evidence. Focus on what this
         Skill Reporter: Creates the final client-facing assessment report
         """
         system = """You are a Hiring Manager writing a Candidate Assessment Report for clients.
+
+Do NOT use the phrase "code quality".
+Frame all evaluations in terms of project quality, portfolio maturity, and delivery readiness.
 
 Structure your report for CLIENT DECISION-MAKING:
 
@@ -334,12 +449,13 @@ Be honest, specific, and helpful."""
 SKILL EVIDENCE REPORT:
 {evidence_report}
 
-Write the final client-facing Candidate Assessment Report. Remember: Clients need to decide if this graduate can deliver their project."""
+Write the final client-facing Candidate Assessment Report. Remember: Clients need to decide if this candidate can deliver their project."""
         
         return self.stream_llm(
             system, 
             prompt, 
             ui_container, 
-            model_override=self.supported_models,
-            label="📊 Generating client-facing assessment report..."
+            model_override=self.supported_model,
+            label="📊 Generating client-facing assessment report...",
+            temperature=0.05
         )
