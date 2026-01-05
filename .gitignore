@@ -90,9 +90,4 @@ exports/
 # ============================================
 # Deprecated / Old Files (not needed in repo)
 # ============================================
-vetting_agent.py
-app2.py
-agent_workflow.py
-app.py
-app_langgraph.py
-cli.py
+_archive/
