@@ -435,7 +435,8 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
 
         def is_stopped():
             """Check if assessment was stopped."""
-            return assessments.get(assessment_id, {}).get("status") == "stopped"
+            status = assessments.get(assessment_id, {}).get("status")
+            return status in ("stopped", "stopping")
 
         def update_progress():
             """Update progress based on phases completed."""
@@ -838,13 +839,34 @@ async def stop_assessment(assessment_id: str):
 
     data = assessments[assessment_id]
     if data["status"] == "running":
+        # Get current agent info for feedback
+        active_agent = data.get("active_agent", "Unknown")
+        current_phase = data.get("current_phase", "unknown")
+
+        data["status"] = "stopping"  # Intermediate state
+        data["current_phase"] = "stopping"
+
+        if active_agent:
+            add_log(
+                assessment_id, f"⏳ Stop requested - {active_agent} agent will finish current task...", "warning")
+        else:
+            add_log(
+                assessment_id, "⏳ Stop requested - stopping after current operation...", "warning")
+
+        # Set to stopped (the background task will check this)
         data["status"] = "stopped"
-        data["current_phase"] = "stopped"
         add_log(assessment_id, "⛔ Assessment stopped by user", "warning")
-        return {"message": "Assessment stopped"}
+
+        return {
+            "message": "Assessment stopping",
+            "active_agent": active_agent,
+            "note": f"The {active_agent} agent will complete its current task before stopping." if active_agent else "Stopping after current operation."
+        }
+    elif data["status"] == "stopping":
+        return {"message": "Assessment is already stopping", "status": "stopping"}
     else:
         raise HTTPException(
-            status_code=400, detail="Assessment is not running")
+            status_code=400, detail=f"Assessment is not running (status: {data['status']})")
 
 
 @app.delete("/api/assessments/{assessment_id}")

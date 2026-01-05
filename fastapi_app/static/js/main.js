@@ -80,9 +80,33 @@ async function handleFormSubmit(e) {
 async function stopAssessment() {
     if (!currentAssessmentId) return;
 
-    if (!confirm('Are you sure you want to stop the assessment? Progress will be lost.')) {
+    const stopBtn = document.getElementById('stopBtn');
+    const activeAgent = document.getElementById('metricAgents').textContent;
+
+    // Show confirmation with info about current agent
+    let confirmMsg = 'Are you sure you want to stop the assessment?';
+    if (activeAgent && activeAgent.includes('⚡')) {
+        confirmMsg += `\n\n⚠️ "${activeAgent.replace(' ⚡', '')}" agent is currently running.\nIt will complete its current task before stopping.`;
+    }
+
+    if (!confirm(confirmMsg)) {
         return;
     }
+
+    // Immediately show stopping state
+    stopBtn.disabled = true;
+    stopBtn.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i> Stopping...';
+    stopBtn.classList.remove('bg-red-600', 'hover:bg-red-700');
+    stopBtn.classList.add('bg-yellow-600', 'cursor-not-allowed');
+
+    // Add stopping message to log immediately
+    const logConsole = document.getElementById('logConsole');
+    const stoppingMsg = document.createElement('div');
+    stoppingMsg.className = 'log-entry log-warning';
+    stoppingMsg.id = 'stoppingMessage';
+    stoppingMsg.innerHTML = `<span class="log-timestamp">[${new Date().toLocaleTimeString()}]</span> <span><i class="fas fa-hourglass-half fa-spin mr-1"></i> ⏳ Stop requested - waiting for current agent to finish...</span>`;
+    logConsole.appendChild(stoppingMsg);
+    logConsole.scrollTop = logConsole.scrollHeight;
 
     try {
         const response = await fetch(`/api/assessments/${currentAssessmentId}/stop`, {
@@ -90,23 +114,39 @@ async function stopAssessment() {
         });
 
         if (response.ok) {
-            clearInterval(pollInterval);
+            // Don't clear interval immediately - let it poll once more to get final state
+            setTimeout(() => {
+                clearInterval(pollInterval);
 
-            // Update UI
-            const logConsole = document.getElementById('logConsole');
-            const stopMsg = document.createElement('div');
-            stopMsg.className = 'log-entry log-warning';
-            stopMsg.innerHTML = '<span class="log-timestamp">[' + new Date().toLocaleTimeString() + ']</span> <span><i class="fas fa-stop-circle mr-1"></i> ⛔ Assessment stopped by user</span>';
-            logConsole.appendChild(stopMsg);
-            logConsole.scrollTop = logConsole.scrollHeight;
+                // Update stopping message to stopped
+                const stoppingMsgEl = document.getElementById('stoppingMessage');
+                if (stoppingMsgEl) {
+                    stoppingMsgEl.innerHTML = `<span class="log-timestamp">[${new Date().toLocaleTimeString()}]</span> <span><i class="fas fa-stop-circle mr-1"></i> ⛔ Assessment stopped successfully</span>`;
+                }
 
-            // Reset UI
-            resetUI();
-
-            alert('Assessment stopped successfully');
+                // Reset UI
+                resetUI();
+            }, 1000);
+        } else {
+            const error = await response.json();
+            throw new Error(error.detail || 'Failed to stop');
         }
     } catch (error) {
         console.error('Error stopping assessment:', error);
+
+        // Reset stop button on error
+        stopBtn.disabled = false;
+        stopBtn.innerHTML = '<i class="fas fa-stop mr-2"></i> Stop Assessment';
+        stopBtn.classList.remove('bg-yellow-600', 'cursor-not-allowed');
+        stopBtn.classList.add('bg-red-600', 'hover:bg-red-700');
+
+        // Update message
+        const stoppingMsgEl = document.getElementById('stoppingMessage');
+        if (stoppingMsgEl) {
+            stoppingMsgEl.className = 'log-entry log-error';
+            stoppingMsgEl.innerHTML = `<span class="log-timestamp">[${new Date().toLocaleTimeString()}]</span> <span><i class="fas fa-exclamation-circle mr-1"></i> ❌ Stop failed: ${error.message}</span>`;
+        }
+
         alert('Error stopping assessment: ' + error.message);
     }
 }
