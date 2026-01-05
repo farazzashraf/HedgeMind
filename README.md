@@ -23,15 +23,15 @@ An intelligent assessment platform that analyzes GitHub repositories using a **6
 
 ### The 6-Agent Pipeline
 
-| Agent | Role | Output |
-|-------|------|--------|
-| **Ingestion** | Clones repo, indexes files | Document database |
-| **Architect** | Analyzes project structure | Technical blueprint |
-| **Detective** | Generates assessment questions | Question list |
-| **Analyst** | Gathers evidence from code | Evidence with file refs |
-| **Reporter** | Writes detailed report | Per-project assessment |
-| **Biographer** | Creates professional narrative | Candidate biography |
-| **Encoder** | Extracts structured data | JSON with skills/scores |
+| Agent          | Role                           | Output                  |
+| -------------- | ------------------------------ | ----------------------- |
+| **Ingestion**  | Clones repo, indexes files     | Document database       |
+| **Architect**  | Analyzes project structure     | Technical blueprint     |
+| **Detective**  | Generates assessment questions | Question list           |
+| **Analyst**    | Gathers evidence from code     | Evidence with file refs |
+| **Reporter**   | Writes detailed report         | Per-project assessment  |
+| **Biographer** | Creates professional narrative | Candidate biography     |
+| **Encoder**    | Extracts structured data       | JSON with skills/scores |
 
 ## 🚀 Quick Start
 
@@ -116,13 +116,13 @@ vetted-ai/
 
 ### API Endpoints
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `POST` | `/api/assessments` | Start new assessment |
-| `GET` | `/api/assessments/{id}` | Get status & logs |
-| `GET` | `/api/assessments/{id}/result` | Get final results |
-| `POST` | `/api/assessments/{id}/stop` | Stop assessment |
-| `WS` | `/ws/{id}` | Real-time WebSocket |
+| Method | Endpoint                       | Description          |
+| ------ | ------------------------------ | -------------------- |
+| `POST` | `/api/assessments`             | Start new assessment |
+| `GET`  | `/api/assessments/{id}`        | Get status & logs    |
+| `GET`  | `/api/assessments/{id}/result` | Get final results    |
+| `POST` | `/api/assessments/{id}/stop`   | Stop assessment      |
+| `WS`   | `/ws/{id}`                     | Real-time WebSocket  |
 
 ## 🧪 Test Coverage
 
