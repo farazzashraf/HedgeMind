@@ -119,7 +119,7 @@ services:
   #   environment:
   #     - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
   #     - GOOGLE_API_KEY=${GOOGLE_API_KEY}
-  #     - DATABASE_URL=postgresql://${POSTGRES_USER:-vetted}:${POSTGRES_PASSWORD:-vetted_secret}@postgres:5432/${POSTGRES_DB:-vetted_db}
+  #     - DATABASE_URL=postgresql://${POSTGRES_USER:-vetted}:${POSTGRES_PASSWORD:-
   #     - REDIS_URL=redis://redis:6379
   #   env_file:
   #     - .env

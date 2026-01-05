@@ -509,7 +509,8 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
                 assessment_id, f"Cloning and indexing {repo_url}...", "processing", "Ingestion"
             )
 
-            await asyncio.sleep(0.01)  # Allow stop to be processed
+            # Allow UI to update before blocking operation
+            await asyncio.sleep(0.1)
 
             db = DatabaseManager()
             os.environ["GOOGLE_API_KEY"] = os.environ.get(
@@ -565,7 +566,7 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
 
             for phase_key, phase_name, description, agent_func in agent_phases:
                 # Check if stopped - with async sleep to allow processing
-                await asyncio.sleep(0.01)  # Reduced for faster response
+                await asyncio.sleep(0.05)  # Allow UI to update
                 if is_stopped():
                     add_log(assessment_id,
                             "⛔ Assessment stopped by user", "warning")
@@ -575,6 +576,9 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
                 assessments[assessment_id]["current_phase"] = phase_key
                 assessments[assessment_id]["active_agent"] = phase_name
                 add_log(assessment_id, description, "processing", phase_name)
+
+                # Force a small delay to let polling catch the new state
+                await asyncio.sleep(0.1)
 
                 start_time = time.time()
                 project_state = agent_func(project_state)
@@ -643,6 +647,9 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
             "Biographer",
         )
 
+        # Allow UI to update
+        await asyncio.sleep(0.1)
+
         start_time = time.time()
         state = agents.biographer_node(state)
         duration = time.time() - start_time
@@ -670,6 +677,9 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
         add_log(
             assessment_id, "🔢 Extracting structured data...", "processing", "Encoder"
         )
+
+        # Allow UI to update
+        await asyncio.sleep(0.1)
 
         start_time = time.time()
         state = agents.encoder_node(state)

@@ -62,8 +62,11 @@ async function handleFormSubmit(e) {
         document.getElementById('stopBtn').classList.remove('hidden');
         document.getElementById('startBtn').classList.add('hidden');
 
-        // Start polling - faster polling for real-time sync
-        pollInterval = setInterval(pollStatus, 500);
+        // Poll immediately first, then start interval
+        await pollStatus();
+
+        // Start polling - 300ms for real-time feel
+        pollInterval = setInterval(pollStatus, 300);
 
     } catch (error) {
         console.error('Error starting assessment:', error);
@@ -82,16 +85,10 @@ async function stopAssessment() {
 
     const stopBtn = document.getElementById('stopBtn');
     const activeAgent = document.getElementById('metricAgents').textContent;
+    const agentName = activeAgent ? activeAgent.replace(' ⚡', '') : 'Unknown';
+    const isAgentRunning = activeAgent && activeAgent.includes('⚡');
 
-    // Show confirmation with info about current agent
-    let confirmMsg = 'Are you sure you want to stop the assessment?';
-    if (activeAgent && activeAgent.includes('⚡')) {
-        confirmMsg += `\n\n⚠️ "${activeAgent.replace(' ⚡', '')}" agent is currently running.\nIt will complete its current task before stopping.`;
-    }
-
-    if (!confirm(confirmMsg)) {
-        return;
-    }
+    // NO CONFIRMATION - just stop immediately with visual feedback
 
     // Immediately show stopping state
     stopBtn.disabled = true;
@@ -99,14 +96,25 @@ async function stopAssessment() {
     stopBtn.classList.remove('bg-red-600', 'hover:bg-red-700');
     stopBtn.classList.add('bg-yellow-600', 'cursor-not-allowed');
 
-    // Add stopping message to log immediately
+    // Show notification banner immediately
+    showStopNotification(agentName, isAgentRunning);
+
+    // Add stopping message to log immediately with time estimate
     const logConsole = document.getElementById('logConsole');
     const stoppingMsg = document.createElement('div');
     stoppingMsg.className = 'log-entry log-warning';
     stoppingMsg.id = 'stoppingMessage';
-    stoppingMsg.innerHTML = `<span class="log-timestamp">[${new Date().toLocaleTimeString()}]</span> <span><i class="fas fa-hourglass-half fa-spin mr-1"></i> ⏳ Stop requested - waiting for current agent to finish...</span>`;
+
+    const timeEstimate = isAgentRunning
+        ? '30 sec - 2 min (waiting for agent to finish)'
+        : '~10 seconds';
+
+    stoppingMsg.innerHTML = `<span class="log-timestamp">[${new Date().toLocaleTimeString()}]</span> <span><i class="fas fa-hourglass-half fa-spin mr-1"></i> ⏳ STOPPING... ETA: ${timeEstimate}</span>`;
     logConsole.appendChild(stoppingMsg);
     logConsole.scrollTop = logConsole.scrollHeight;
+
+    // Show a non-blocking notification banner
+    showStopNotification(agentName, activeAgent && activeAgent.includes('⚡'));
 
     try {
         const response = await fetch(`/api/assessments/${currentAssessmentId}/stop`, {
@@ -114,19 +122,29 @@ async function stopAssessment() {
         });
 
         if (response.ok) {
+            const data = await response.json();
+
+            // Update stopping message with server response
+            const stoppingMsgEl = document.getElementById('stoppingMessage');
+            if (stoppingMsgEl && data.note) {
+                stoppingMsgEl.innerHTML = `<span class="log-timestamp">[${new Date().toLocaleTimeString()}]</span> <span><i class="fas fa-hourglass-half fa-spin mr-1"></i> ⏳ ${data.note}</span>`;
+            }
+
             // Don't clear interval immediately - let it poll once more to get final state
             setTimeout(() => {
                 clearInterval(pollInterval);
 
                 // Update stopping message to stopped
-                const stoppingMsgEl = document.getElementById('stoppingMessage');
                 if (stoppingMsgEl) {
                     stoppingMsgEl.innerHTML = `<span class="log-timestamp">[${new Date().toLocaleTimeString()}]</span> <span><i class="fas fa-stop-circle mr-1"></i> ⛔ Assessment stopped successfully</span>`;
                 }
 
+                // Remove notification banner
+                removeStopNotification();
+
                 // Reset UI
                 resetUI();
-            }, 1000);
+            }, 1500);
         } else {
             const error = await response.json();
             throw new Error(error.detail || 'Failed to stop');
@@ -515,6 +533,76 @@ function resetUI() {
     // Show start button, hide stop button
     btn.classList.remove('hidden');
     stopBtn.classList.add('hidden');
+
+    // Reset stop button styling
+    stopBtn.disabled = false;
+    stopBtn.innerHTML = '<i class="fas fa-stop mr-2"></i> Stop Assessment';
+    stopBtn.classList.remove('bg-yellow-600', 'cursor-not-allowed');
+    stopBtn.classList.add('bg-red-600', 'hover:bg-red-700');
+}
+
+// Show stop notification banner
+function showStopNotification(agentName, isAgentRunning) {
+    // Remove existing notification if any
+    removeStopNotification();
+
+    const notification = document.createElement('div');
+    notification.id = 'stopNotificationBanner';
+    notification.style.cssText = `
+        position: fixed;
+        top: 20px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+        color: white;
+        padding: 16px 24px;
+        border-radius: 12px;
+        box-shadow: 0 10px 40px rgba(0,0,0,0.3);
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-weight: 500;
+        animation: slideDown 0.3s ease-out;
+    `;
+
+    const timeEstimate = isAgentRunning ? '30 sec - 2 min' : '~10 sec';
+
+    notification.innerHTML = `
+        <i class="fas fa-spinner fa-spin" style="font-size: 20px;"></i>
+        <div>
+            <div style="font-size: 14px; font-weight: 600;">⏳ Stopping Assessment...</div>
+            <div style="font-size: 12px; opacity: 0.9;">
+                ${isAgentRunning ? `Waiting for "${agentName}" to finish` : 'Stopping shortly'} 
+                • ETA: ${timeEstimate}
+            </div>
+        </div>
+    `;
+
+    // Add animation keyframes
+    const style = document.createElement('style');
+    style.id = 'stopNotificationStyle';
+    style.textContent = `
+        @keyframes slideDown {
+            from { opacity: 0; transform: translateX(-50%) translateY(-20px); }
+            to { opacity: 1; transform: translateX(-50%) translateY(0); }
+        }
+    `;
+    document.head.appendChild(style);
+
+    document.body.appendChild(notification);
+}
+
+// Remove stop notification banner
+function removeStopNotification() {
+    const notification = document.getElementById('stopNotificationBanner');
+    if (notification) {
+        notification.remove();
+    }
+    const style = document.getElementById('stopNotificationStyle');
+    if (style) {
+        style.remove();
+    }
 }
 
 // Utility: Escape HTML
