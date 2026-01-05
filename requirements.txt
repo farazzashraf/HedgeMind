@@ -1,25 +1,82 @@
-adalflow 
-tiktoken 
-gitpython 
-fastapi 
-uvicorn 
-openai 
-requests 
-types-requests 
-aiohttp 
-google-generativeai 
-faiss-cpu 
-langid 
-jinja2 
-python-dotenv 
-ollama 
-boto3 
-websockets 
-azure-identity 
-azure-core 
-mlflow 
-groq
-pypdf
-streamlit
-python-dotenv
-# 4. Copy the Engine (The 'api' folder you extracted)
+# ============================================================================
+# AI Vetting Platform - Requirements
+# ============================================================================
+# This file specifies all Python package dependencies for the project
+# Install with: pip install -r requirements.txt
+# ============================================================================
+
+# Core Framework & LLM Orchestration
+langchain>=0.2.0
+langgraph>=0.2.0
+langchain-openai>=0.1.0
+langchain-community>=0.2.0
+langchain-core>=0.2.0
+pydantic>=2.0.0
+
+# Frontend & UI
+streamlit>=1.28.0
+pandas>=2.0.0
+
+# API & LLM Communication
+openai>=1.0.0
+requests>=2.31.0
+aiohttp>=3.9.0
+
+# Vector & Semantic Search
+faiss-cpu>=1.7.0
+google-generativeai>=0.3.0
+
+# Code & Repository Tools
+gitpython>=3.1.0
+pypdf>=3.0.0
+
+# Cloud & Platform Integration
+boto3>=1.28.0
+azure-identity>=1.14.0
+azure-core>=1.29.0
+groq>=0.4.0
+ollama>=0.1.0
+
+# Data Processing & Scientific Computing
+numpy>=1.24.0
+tiktoken>=0.5.0
+langid>=1.1.0
+
+# Web & Async
+websockets>=12.0
+jinja2>=3.1.0
+
+# Environment & Configuration
+python-dotenv>=1.0.0
+
+# AdalFlow (custom framework)
+adalflow
+
+# ============================================================================
+# Optional Dependencies (uncomment if needed)
+# ============================================================================
+
+# Database Layer (PostgreSQL)
+# sqlalchemy>=2.0.0
+# psycopg2-binary>=2.9.0
+# alembic>=1.12.0
+
+# FastAPI Backend Server
+fastapi>=0.100.0
+uvicorn>=0.20.0
+# python-multipart>=0.0.6
+
+# ============================================================================
+# Development & Testing Dependencies
+# ============================================================================
+# Uncomment for development:
+
+# pytest>=7.0.0
+# pytest-cov>=4.0.0
+# black>=23.0.0
+# isort>=5.12.0
+# pylint>=3.0.0
+# mypy>=1.5.0
+# sphinx-rtd-theme==1.3.0
+
+# ============================================================================

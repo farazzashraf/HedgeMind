@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vetted.ai | AI-Powered Graduate Assessment</title>
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Custom CSS -->
+    <link rel="stylesheet" href="{{ url_for('static', path='/css/style.css') }}">
+
+    <!-- Font Awesome for icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+    </style>
+</head>
+
+<body class="bg-gradient-to-br from-blue-50 via-white to-purple-50 min-h-screen">
+
+    <!-- Header -->
+    <header class="bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 text-white shadow-lg">
+        <div class="container mx-auto px-6 py-8">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h1 class="text-4xl font-bold mb-2">
+                        <i class="fas fa-shield-alt mr-3"></i>Vetted.ai
+                    </h1>
+                    <p class="text-indigo-100 text-lg">AI-Powered Graduate Skill Assessment</p>
+                </div>
+                <div class="flex gap-3">
+                    <span class="bg-white/20 backdrop-blur-sm px-4 py-2 rounded-full text-sm font-semibold">
+                        <i class="fas fa-robot mr-2"></i>6-Agent Pipeline
+                    </span>
+                    <span class="bg-white/20 backdrop-blur-sm px-4 py-2 rounded-full text-sm font-semibold">
+                        <i class="fas fa-chart-line mr-2"></i>LangGraph
+                    </span>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="container mx-auto px-6 py-12">
+
+        <!-- Assessment Form Card -->
+        <div class="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-8">
+
+            <!-- Left Column - Input -->
+            <div class="bg-white rounded-2xl shadow-xl p-8 border border-gray-100">
+                <div class="flex items-center mb-6">
+                    <i class="fas fa-rocket text-3xl text-indigo-600 mr-4"></i>
+                    <h2 class="text-2xl font-bold text-gray-800">Start Assessment</h2>
+                </div>
+
+                <form id="assessmentForm" class="space-y-6">
+                    <div>
+                        <label for="candidate_name" class="block text-sm font-semibold text-gray-700 mb-2">
+                            <i class="fas fa-user mr-2"></i>Candidate Name (Optional)
+                        </label>
+                        <input type="text" id="candidate_name"
+                            class="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition"
+                            placeholder="John Doe">
+                    </div>
+
+                    <div>
+                        <label for="repo_urls" class="block text-sm font-semibold text-gray-700 mb-2">
+                            <i class="fab fa-github mr-2"></i>GitHub Repository URLs
+                        </label>
+                        <textarea id="repo_urls" rows="6"
+                            class="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition resize-none"
+                            placeholder="https://github.com/user/project-1&#10;https://github.com/user/project-2&#10;https://github.com/user/project-3"
+                            required></textarea>
+                        <p class="mt-2 text-sm text-gray-500">
+                            <i class="fas fa-info-circle mr-1"></i>Enter 1-5 repository URLs, one per line
+                        </p>
+                    </div>
+
+                    <div class="flex gap-4">
+                        <button type="submit" id="startBtn"
+                            class="flex-1 bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-4 px-6 rounded-lg font-semibold text-lg hover:from-indigo-700 hover:to-purple-700 transform hover:scale-[1.02] transition-all shadow-lg hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed">
+                            <i class="fas fa-play-circle mr-2"></i>
+                            <span id="btnText">Start Assessment</span>
+                            <i class="fas fa-spinner fa-spin ml-2 hidden" id="btnSpinner"></i>
+                        </button>
+                        <button type="button" id="stopBtn"
+                            class="hidden bg-gradient-to-r from-red-600 to-red-700 text-white py-4 px-8 rounded-lg font-semibold text-lg hover:from-red-700 hover:to-red-800 transform hover:scale-[1.02] transition-all shadow-lg hover:shadow-xl"
+                            onclick="stopAssessment()">
+                            <i class="fas fa-stop-circle mr-2"></i>Stop
+                        </button>
+                    </div>
+                </form>
+
+                <!-- Progress Section -->
+                <div id="progressSection" class="mt-8 hidden">
+                    <div class="border-t border-gray-200 pt-6">
+                        <h3 class="text-lg font-bold text-gray-800 mb-4">
+                            <i class="fas fa-chart-bar mr-2"></i>Assessment Progress
+                        </h3>
+
+                        <!-- Progress Bar -->
+                        <div class="mb-6">
+                            <div class="flex justify-between text-sm text-gray-600 mb-2">
+                                <span>Progress</span>
+                                <span id="progressPercent">0%</span>
+                            </div>
+                            <div class="w-full bg-gray-200 rounded-full h-3 overflow-hidden">
+                                <div id="progressBar"
+                                    class="bg-gradient-to-r from-indigo-600 to-purple-600 h-3 rounded-full transition-all duration-500"
+                                    style="width: 0%"></div>
+                            </div>
+                        </div>
+
+                        <!-- Metrics Grid -->
+                        <div class="grid grid-cols-2 gap-4 mb-6">
+                            <div
+                                class="bg-gradient-to-br from-blue-50 to-blue-100 rounded-lg p-4 text-center border border-blue-200">
+                                <div class="text-3xl font-bold text-blue-600" id="metricTime">0s</div>
+                                <div class="text-xs text-blue-700 font-semibold uppercase mt-1">Elapsed</div>
+                            </div>
+                            <div
+                                class="bg-gradient-to-br from-green-50 to-green-100 rounded-lg p-4 text-center border border-green-200">
+                                <div class="text-3xl font-bold text-green-600" id="metricProjects">0/0</div>
+                                <div class="text-xs text-green-700 font-semibold uppercase mt-1">Projects</div>
+                            </div>
+                            <div
+                                class="bg-gradient-to-br from-purple-50 to-purple-100 rounded-lg p-4 text-center border border-purple-200">
+                                <div class="text-3xl font-bold text-purple-600" id="metricAPI">0</div>
+                                <div class="text-xs text-purple-700 font-semibold uppercase mt-1">API Calls</div>
+                            </div>
+                            <div
+                                class="bg-gradient-to-br from-pink-50 to-pink-100 rounded-lg p-4 text-center border border-pink-200">
+                                <div class="text-3xl font-bold text-pink-600" id="metricAgents">0</div>
+                                <div class="text-xs text-pink-700 font-semibold uppercase mt-1">Agents</div>
+                            </div>
+                        </div>
+
+                        <!-- Phase Timeline -->
+                        <div class="space-y-2">
+                            <p class="text-sm font-semibold text-gray-700 mb-3">Agent Pipeline</p>
+                            <div id="phaseTimeline" class="space-y-2">
+                                <div class="phase-badge" data-phase="ingestion">
+                                    <i class="fas fa-download"></i>
+                                    <span>Ingestion</span>
+                                </div>
+                                <div class="phase-badge" data-phase="architect">
+                                    <i class="fas fa-drafting-compass"></i>
+                                    <span>Architect</span>
+                                </div>
+                                <div class="phase-badge" data-phase="detective">
+                                    <i class="fas fa-search"></i>
+                                    <span>Detective</span>
+                                </div>
+                                <div class="phase-badge" data-phase="analyst">
+                                    <i class="fas fa-microscope"></i>
+                                    <span>Analyst</span>
+                                </div>
+                                <div class="phase-badge" data-phase="reporter">
+                                    <i class="fas fa-file-alt"></i>
+                                    <span>Reporter</span>
+                                </div>
+                                <div class="phase-badge" data-phase="biographer">
+                                    <i class="fas fa-pen-fancy"></i>
+                                    <span>Biographer</span>
+                                </div>
+                                <div class="phase-badge" data-phase="encoder">
+                                    <i class="fas fa-code"></i>
+                                    <span>Encoder</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Right Column - Logs -->
+            <div class="bg-white rounded-2xl shadow-xl p-8 border border-gray-100">
+                <div class="flex items-center mb-6">
+                    <i class="fas fa-terminal text-3xl text-green-600 mr-4"></i>
+                    <h2 class="text-2xl font-bold text-gray-800">Live Backend Logs</h2>
+                </div>
+
+                <div id="logConsole" class="log-console">
+                    <div class="log-entry text-gray-400">
+                        <i class="fas fa-info-circle mr-2"></i>Waiting for assessment to start...
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Results Section -->
+        <div id="resultsSection" class="max-w-7xl mx-auto mt-12 hidden">
+
+            <!-- Success Banner -->
+            <div
+                class="bg-gradient-to-r from-green-500 to-emerald-600 text-white rounded-2xl p-8 text-center shadow-xl mb-8">
+                <i class="fas fa-check-circle text-6xl mb-4"></i>
+                <h2 class="text-3xl font-bold mb-2">Assessment Complete!</h2>
+                <p class="text-green-100 text-lg">All projects have been analyzed successfully</p>
+            </div>
+
+            <!-- Tabs -->
+            <div class="bg-white rounded-2xl shadow-xl overflow-hidden border border-gray-100">
+                <div class="flex border-b border-gray-200 bg-gray-50">
+                    <button class="tab-btn active" data-tab="profile">
+                        <i class="fas fa-user mr-2"></i>Profile
+                    </button>
+                    <button class="tab-btn" data-tab="reports">
+                        <i class="fas fa-file-medical-alt mr-2"></i>Reports
+                    </button>
+                    <button class="tab-btn" data-tab="data">
+                        <i class="fas fa-database mr-2"></i>Data
+                    </button>
+                    <button class="tab-btn" data-tab="projects">
+                        <i class="fas fa-folder-open mr-2"></i>Projects
+                    </button>
+                    <button class="tab-btn" data-tab="export">
+                        <i class="fas fa-download mr-2"></i>Export
+                    </button>
+                </div>
+
+                <!-- Tab Content -->
+                <div class="p-8">
+                    <!-- Profile Tab -->
+                    <div class="tab-content active" id="tabProfile">
+                        <h3 class="text-2xl font-bold text-gray-800 mb-6">
+                            <i class="fas fa-user-circle mr-3 text-indigo-600"></i>Professional Narrative
+                        </h3>
+                        <div id="biographyText"
+                            class="prose prose-lg max-w-none text-gray-700 leading-relaxed whitespace-pre-wrap"></div>
+                    </div>
+
+                    <!-- Reports Tab (Agent 4) -->
+                    <div class="tab-content hidden" id="tabReports">
+                        <h3 class="text-2xl font-bold text-gray-800 mb-6">
+                            <i class="fas fa-file-medical-alt mr-3 text-indigo-600"></i>Assessment Reports (Agent 4 -
+                            Reporter)
+                        </h3>
+                        <div id="reportsContainer" class="space-y-6"></div>
+                    </div>
+
+                    <!-- Data Tab -->
+                    <div class="tab-content hidden" id="tabData">
+                        <h3 class="text-2xl font-bold text-gray-800 mb-6">
+                            <i class="fas fa-database mr-3 text-indigo-600"></i>Structured Data
+                        </h3>
+
+                        <div class="space-y-6">
+                            <div>
+                                <h4 class="text-lg font-semibold text-gray-700 mb-3">
+                                    <i class="fas fa-tools mr-2"></i>Tech Stack
+                                </h4>
+                                <div id="techStack" class="flex flex-wrap gap-2"></div>
+                            </div>
+
+                            <div>
+                                <h4 class="text-lg font-semibold text-gray-700 mb-3">
+                                    <i class="fas fa-layer-group mr-2"></i>Frameworks
+                                </h4>
+                                <div id="frameworks" class="flex flex-wrap gap-2"></div>
+                            </div>
+                        </div>
+
+                        <div>
+                            <h4 class="text-lg font-semibold text-gray-700 mb-3">
+                                <i class="fas fa-star mr-2"></i>Key Strengths
+                            </h4>
+                            <ul id="strengths" class="list-disc list-inside space-y-2 text-gray-700"></ul>
+                        </div>
+
+                        <div>
+                            <h4 class="text-lg font-semibold text-gray-700 mb-3">
+                                <i class="fas fa-chart-line mr-2"></i>Growth Areas
+                            </h4>
+                            <ul id="growthAreas" class="list-disc list-inside space-y-2 text-gray-700"></ul>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Projects Tab -->
+                <div class="tab-content hidden" id="tabProjects">
+                    <h3 class="text-2xl font-bold text-gray-800 mb-6">
+                        <i class="fas fa-folder-open mr-3 text-indigo-600"></i>Project Analysis
+                    </h3>
+                    <div id="projectsContainer" class="space-y-6"></div>
+                </div>
+
+                <!-- Export Tab -->
+                <div class="tab-content hidden" id="tabExport">
+                    <h3 class="text-2xl font-bold text-gray-800 mb-6">
+                        <i class="fas fa-download mr-3 text-indigo-600"></i>Download Results
+                    </h3>
+
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <button onclick="downloadJSON()" class="download-btn">
+                            <i class="fas fa-file-code text-4xl mb-3"></i>
+                            <h4 class="font-bold mb-1">JSON Package</h4>
+                            <p class="text-sm">Complete data export</p>
+                        </button>
+                        <button onclick="downloadMarkdown()" class="download-btn">
+                            <i class="fas fa-file-alt text-4xl mb-3"></i>
+                            <h4 class="font-bold mb-1">Markdown Report</h4>
+                            <p class="text-sm">Formatted document</p>
+                        </button>
+                        <button onclick="downloadLogs()" class="download-btn">
+                            <i class="fas fa-list text-4xl mb-3"></i>
+                            <h4 class="font-bold mb-1">Processing Logs</h4>
+                            <p class="text-sm">Execution details</p>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        </div>
+
+    </main>
+
+    <!-- Footer -->
+    <footer class="bg-gray-800 text-white py-8 mt-20">
+        <div class="container mx-auto px-6 text-center">
+            <p class="text-gray-400">
+                <i class="fas fa-shield-alt mr-2"></i>
+                Vetted.ai &copy; 2026 | Powered by LangGraph Multi-Agent System
+            </p>
+        </div>
+    </footer>
+
+    <!-- JavaScript -->
+    <script src="{{ url_for('static', path='/js/main.js') }}"></script>
+
+</body>
+
+</html>

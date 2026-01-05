@@ -1,0 +1,75 @@
+# ============================================================================
+# Docker Ignore - Files to exclude from Docker build context
+# ============================================================================
+
+# Git
+.git
+.gitignore
+
+# Virtual environments
+venv/
+env/
+.venv/
+ENV/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# IDE and editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Logs
+*.log
+logs/
+api/logs/
+
+# Documentation (not needed in container)
+docs/
+*.md
+!README.md
+
+# Tests (build separately for test image)
+tests/
+test_*.py
+pytest.ini
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local data
+data/
+exports/
+*.json.bak
+*.bak
+
+# Environment files (use docker-compose env_file instead)
+.env
+.env.local
+.env.*.local
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+
+# Docker files (avoid recursive include)
+docker-compose*.yml
+Dockerfile*
+
+# Build artifacts
+dist/
+build/
+*.egg-info/
+
+# Notebooks
+*.ipynb
+.ipynb_checkpoints/
