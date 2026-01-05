@@ -91,3 +91,4 @@ exports/
 # Deprecated / Old Files (not needed in repo)
 # ============================================
 _archive/
+poetry.lock
