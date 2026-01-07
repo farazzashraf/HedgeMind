@@ -515,8 +515,18 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
             db = DatabaseManager()
             os.environ["GOOGLE_API_KEY"] = os.environ.get(
                 "GOOGLE_API_KEY", "dummy")
+
+            # Generate project_id for this repo
+            project_id = f"project_{idx}"
+
             docs = db.prepare_database(
-                repo_url, "github", embedder_type="google")
+                repo_url,
+                "github",
+                embedder_type="google",
+                candidate_id=state.candidate_id,
+                project_id=project_id,
+                store_to_qdrant=True  # Store repo docs to Qdrant immediately
+            )
 
             duration = time.time() - start_time
             assessments[assessment_id]["agent_timings"]["Ingestion"] = duration
@@ -697,6 +707,47 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
             "success",
             "Encoder",
         )
+
+        # Check stop before persistence
+        await asyncio.sleep(0.1)
+        if is_stopped():
+            add_log(assessment_id, "⛔ Assessment stopped by user", "warning")
+            return
+
+        # Persistence phase - Save to Supabase and Qdrant
+        assessments[assessment_id]["current_phase"] = "persistence"
+        assessments[assessment_id]["active_agent"] = "Persistence"
+        add_log(
+            assessment_id, "💾 Saving to databases (Supabase + Qdrant)...", "processing", "Persistence"
+        )
+
+        # Allow UI to update
+        await asyncio.sleep(0.1)
+
+        start_time = time.time()
+        state = agents.persistence_node(state)
+        duration = time.time() - start_time
+        assessments[assessment_id]["agent_timings"]["Persistence"] = duration
+        assessments[assessment_id]["phases_completed"] += 1
+        assessments[assessment_id]["active_agent"] = None
+        update_progress()
+
+        persistence_status = state.metadata.get(
+            "persistence_status", "unknown")
+        if persistence_status == "success":
+            add_log(
+                assessment_id,
+                f"✓ Data persisted to Supabase & Qdrant in {duration:.1f}s",
+                "success",
+                "Persistence",
+            )
+        else:
+            add_log(
+                assessment_id,
+                f"⚠️ Persistence completed with status: {persistence_status}",
+                "warning",
+                "Persistence",
+            )
 
         # Complete
         assessments[assessment_id]["current_phase"] = "complete"

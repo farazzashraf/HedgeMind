@@ -53,45 +53,142 @@ load_dotenv()
 try:
     from api.tools.embedder import get_embedder
 except ImportError as e:
-    logger.critical(f"CRITICAL: Could not import embedder. The application cannot function without it. Error: {e}")
+    logger.critical(
+        f"CRITICAL: Could not import embedder. The application cannot function without it. Error: {e}")
     # Force the application to stop
     sys.exit(1)
+
+# Database imports
+try:
+    from database import get_supabase_client, get_qdrant_client
+    DATABASE_AVAILABLE = True
+    logger.info("✅ Database clients available (Supabase + Qdrant)")
+except ImportError as e:
+    logger.warning(
+        f"Database clients not available: {e}. Data will not be persisted.")
+    DATABASE_AVAILABLE = False
 
 
 # ============================================================================
 # HELPER FUNCTIONS - Same as agent_workflow.py
 # ============================================================================
 
-def compute_similarity(query_vec: List[float], doc_vec: List[float]) -> float:
-    """Calculate cosine similarity between two vectors.
+def qdrant_retrieve(
+    query: str,
+    candidate_id: Optional[str] = None,
+    project_id: Optional[str] = None,
+    top_k: int = 5,
+    score_threshold: float = 0.5,
+    file_type: Optional[str] = None
+) -> List[Dict[str, Any]]:
+    """Retrieve relevant documents from Qdrant using semantic similarity.
+
+    Uses Qdrant's built-in cosine similarity search for efficient retrieval.
 
     Args:
-        query_vec: Query embedding vector
-        doc_vec: Document embedding vector
+        query: Query string to search for
+        candidate_id: Filter by candidate ID
+        project_id: Filter by project ID
+        top_k: Number of top results to return
+        score_threshold: Minimum similarity score (0.0 to 1.0)
+        file_type: Filter by file type (py, js, etc.)
 
     Returns:
-        Cosine similarity score (0.0 to 1.0)
+        List of matching documents with scores from Qdrant
     """
     try:
-        q, d = np.array(query_vec).flatten(), np.array(doc_vec).flatten()
-        norm = np.linalg.norm(q) * np.linalg.norm(d)
-        return np.dot(q, d) / norm if norm != 0 else 0.0
+        if not DATABASE_AVAILABLE:
+            logger.warning(
+                "Qdrant not available, falling back to empty results")
+            return []
+
+        # Get embedder and create query embedding
+        embedder = get_embedder(embedder_type="google")
+        query_vec = embedder(query)
+        if hasattr(query_vec, 'data'):
+            query_vec = query_vec.data[0].embedding if hasattr(
+                query_vec.data[0], 'embedding') else query_vec.data
+
+        # Get Qdrant client and search
+        qdrant = get_qdrant_client()
+        results = qdrant.search_repo_documents(
+            query_embedding=query_vec,
+            limit=top_k,
+            score_threshold=score_threshold,
+            candidate_id=candidate_id,
+            project_id=project_id,
+            file_type=file_type
+        )
+
+        logger.debug(
+            f"Qdrant retrieved {len(results)} documents for query: {query[:50]}...")
+        return results
+
     except Exception as e:
-        logger.error(f"Similarity calculation failed: {e}")
-        return 0.0
+        logger.error(f"Qdrant retrieval error: {e}")
+        return []
 
 
-def semantic_retrieve(documents: List[Document], query: str, top_k: int = 5) -> List[Document]:
+def semantic_retrieve(
+    documents: List[Document],
+    query: str,
+    top_k: int = 5,
+    candidate_id: Optional[str] = None,
+    project_id: Optional[str] = None,
+    use_qdrant: bool = True
+) -> List[Document]:
     """Retrieve relevant documents using semantic similarity.
 
+    Primary method: Uses Qdrant's built-in cosine similarity search
+    Fallback: Local in-memory similarity computation
+
     Args:
-        documents: List of documents to search through
+        documents: List of documents (used as fallback if Qdrant unavailable)
         query: Query string to match against documents
         top_k: Number of top results to return
+        candidate_id: Filter by candidate in Qdrant
+        project_id: Filter by project in Qdrant
+        use_qdrant: Whether to use Qdrant (default True)
 
     Returns:
         List of most relevant documents (up to top_k)
     """
+    # Try Qdrant first (preferred - uses built-in cosine similarity)
+    if use_qdrant and DATABASE_AVAILABLE:
+        try:
+            qdrant_results = qdrant_retrieve(
+                query=query,
+                candidate_id=candidate_id,
+                project_id=project_id,
+                top_k=top_k,
+                score_threshold=0.5
+            )
+
+            if qdrant_results:
+                # Convert Qdrant results to Document-like objects
+                docs = []
+                for r in qdrant_results:
+                    doc = Document(
+                        text=r.get('text', ''),
+                        meta_data={
+                            'file_path': r.get('file_path', ''),
+                            'file_type': r.get('file_type', ''),
+                            'is_code': r.get('is_code', True),
+                            'score': r.get('score', 0.0),
+                            'candidate_id': r.get('candidate_id'),
+                            'project_id': r.get('project_id')
+                        }
+                    )
+                    docs.append(doc)
+                logger.debug(
+                    f"Qdrant semantic search returned {len(docs)} results")
+                return docs
+
+        except Exception as e:
+            logger.warning(
+                f"Qdrant retrieval failed, falling back to local: {e}")
+
+    # Fallback: Local in-memory similarity search
     try:
         embedder = get_embedder(embedder_type="google")
         query_vec = embedder(query)
@@ -102,12 +199,103 @@ def semantic_retrieve(documents: List[Document], query: str, top_k: int = 5) -> 
         scored = []
         for doc in documents:
             if hasattr(doc, 'vector') and doc.vector:
-                scored.append((doc, compute_similarity(query_vec, doc.vector)))
+                # Local cosine similarity computation
+                q, d = np.array(query_vec).flatten(
+                ), np.array(doc.vector).flatten()
+                norm = np.linalg.norm(q) * np.linalg.norm(d)
+                similarity = np.dot(q, d) / norm if norm != 0 else 0.0
+                scored.append((doc, similarity))
 
         scored.sort(key=lambda x: x[1], reverse=True)
         return [doc for doc, score in scored[:top_k]]
     except Exception as e:
-        logger.error(f"Retrieval error: {e}")
+        logger.error(f"Local retrieval error: {e}")
+        return []
+
+
+def search_similar_code(
+    query: str,
+    top_k: int = 10,
+    score_threshold: float = 0.6,
+    file_type: Optional[str] = None
+) -> List[Dict[str, Any]]:
+    """Search for similar code across ALL candidates in Qdrant.
+
+    Useful for finding candidates who have worked on similar problems.
+
+    Args:
+        query: Natural language query or code snippet
+        top_k: Number of results
+        score_threshold: Minimum similarity score
+        file_type: Optional file type filter (py, js, etc.)
+
+    Returns:
+        List of matching code snippets with candidate info
+    """
+    if not DATABASE_AVAILABLE:
+        logger.warning("Qdrant not available for cross-candidate search")
+        return []
+
+    try:
+        embedder = get_embedder(embedder_type="google")
+        query_vec = embedder(query)
+        if hasattr(query_vec, 'data'):
+            query_vec = query_vec.data[0].embedding if hasattr(
+                query_vec.data[0], 'embedding') else query_vec.data
+
+        qdrant = get_qdrant_client()
+        return qdrant.search_repo_documents(
+            query_embedding=query_vec,
+            limit=top_k,
+            score_threshold=score_threshold,
+            file_type=file_type
+            # No candidate_id filter = search ALL candidates
+        )
+    except Exception as e:
+        logger.error(f"Cross-candidate code search failed: {e}")
+        return []
+
+
+def find_candidates_by_skills(
+    skill_query: str,
+    top_k: int = 10,
+    min_score: float = 0.7,
+    tech_stack: Optional[List[str]] = None,
+    domains: Optional[List[str]] = None
+) -> List[Dict[str, Any]]:
+    """Find candidates matching skill requirements using Qdrant.
+
+    Args:
+        skill_query: Natural language description of required skills
+        top_k: Number of candidates to return
+        min_score: Minimum similarity score
+        tech_stack: Optional filter by technologies
+        domains: Optional filter by domains
+
+    Returns:
+        List of matching candidates with scores
+    """
+    if not DATABASE_AVAILABLE:
+        logger.warning("Qdrant not available for skill matching")
+        return []
+
+    try:
+        embedder = get_embedder(embedder_type="google")
+        query_vec = embedder(skill_query)
+        if hasattr(query_vec, 'data'):
+            query_vec = query_vec.data[0].embedding if hasattr(
+                query_vec.data[0], 'embedding') else query_vec.data
+
+        qdrant = get_qdrant_client()
+        return qdrant.search_candidates_by_skills(
+            query_embedding=query_vec,
+            limit=top_k,
+            score_threshold=min_score,
+            tech_stack_filter=tech_stack,
+            domains_filter=domains
+        )
+    except Exception as e:
+        logger.error(f"Candidate skill search failed: {e}")
         return []
 
 
@@ -175,6 +363,7 @@ class CandidateAssessmentState(BaseModel):
         final_report: Comprehensive assessment report
         current_phase: Current workflow phase
         error: Error message if any
+        metadata: Additional metadata for tracking
     """
     candidate_id: str
     repo_urls: List[str] = Field(default_factory=list)
@@ -184,6 +373,7 @@ class CandidateAssessmentState(BaseModel):
     final_report: str = ""
     current_phase: str = "input"
     error: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
 
     class Config:
         arbitrary_types_allowed = True
@@ -375,6 +565,7 @@ Rules:
 - Each question must map to observable signals in the portfolio project.
 - Avoid generic, opinion-based, or purely theoretical questions.
 - Prefer questions that assess real-world project readiness.
+- YOU DECIDE how many questions are needed based on the project complexity and architecture - could be 5, 10, 15, or more depending on what you see.
 
 Question categories (strict):
 1. Portfolio & Project Quality
@@ -387,12 +578,14 @@ Output rules:
 - No markdown.
 - No explanations.
 - No numbering.
+- Generate AS MANY questions as needed to thoroughly assess the candidate based on what you see in the architecture.
 """
 
         user_prompt = f"""TECHNICAL SKILLS PROFILE:
 {state.blueprint}
 
-Generate questions to assess this candidate's skill level and freelance readiness.
+Generate questions to assess this candidate's skill level.
+Decide how many questions are appropriate based on the project complexity you see.
 Return ONLY a JSON array of strings."""
 
         messages = [
@@ -423,15 +616,21 @@ Return ONLY a JSON array of strings."""
     # =========================================================================
     def analyst_node(self, state: ProjectAnalysisState) -> ProjectAnalysisState:
         """
-        Analyst Agent: Finds evidence in code for assessment questions using semantic retrieval
-        ✨ Enhanced with progress tracking and document limiting
+        Analyst Agent: Finds evidence in code for assessment questions using semantic retrieval.
+
+        Uses Qdrant's built-in cosine similarity search for efficient document retrieval.
+        Falls back to local in-memory search if Qdrant unavailable.
         """
         start_time = time.time()
         logger.info(
             f"👨‍⚖️ Agent 3: Analyst - Evidence gathering for {state.project_id}")
 
         try:
-            # Search through documents for relevant evidence using semantic similarity
+            # Extract candidate_id and project_id from state for Qdrant filtering
+            candidate_id = state.metadata.get('candidate_id')
+            project_id = state.project_id
+
+            # Search through documents for relevant evidence using Qdrant semantic similarity
             context_parts = []
             seen_files = set()
             evidence_count = 0
@@ -440,8 +639,15 @@ Return ONLY a JSON array of strings."""
                 logger.debug(
                     f"Analyzing question {i}/{len(state.questions)}: {question[:50]}...")
 
-                # Use semantic retrieval instead of keyword matching
-                results = semantic_retrieve(state.docs, question, top_k=2)
+                # Use Qdrant-powered semantic retrieval (cosine similarity done by Qdrant)
+                results = semantic_retrieve(
+                    documents=state.docs,  # Fallback if Qdrant unavailable
+                    query=question,
+                    top_k=2,
+                    candidate_id=candidate_id,
+                    project_id=project_id,
+                    use_qdrant=True  # Prefer Qdrant for cosine similarity
+                )
 
                 if not results:
                     logger.debug(f"No semantic evidence found for Q{i}")
@@ -449,12 +655,13 @@ Return ONLY a JSON array of strings."""
 
                 for doc in results:
                     path = doc.meta_data.get('file_path', '')
+                    score = doc.meta_data.get('score', 'N/A')
                     if path not in seen_files:
                         seen_files.add(path)
                         state.files_used.add(path)
                         # Limit text to avoid token overflow
                         context_parts.append(
-                            f"<file path='{path}'>\n{doc.text[:2500]}\n</file>")
+                            f"<file path='{path}' relevance='{score}'>\n{doc.text[:2500]}\n</file>")
                         evidence_count += 1
                     else:
                         state.files_used.add(path)
@@ -562,7 +769,16 @@ What kind of CLIENT PROJECTS match their skills:
 - Industries/domains they understand
 - Team roles they can fill
 
-# 🚨 HIRING CONSIDERATIONS
+# 💼 FREELANCE PROJECT OPPORTUNITIES
+Based on the candidate's demonstrated skills and portfolio, dynamically identify:
+- What specific types of freelancing projects or work can this candidate realistically take on?
+- Analyze their tech stack, domain expertise, and project complexity to determine suitable freelance opportunities
+- Consider the full spectrum: bug fixes, feature development, full applications, consulting, code reviews, etc.
+- Be specific about the scope and complexity level they can handle
+- Indicate whether they can work independently or need client guidance for each project type
+- DO NOT use generic examples - derive project types directly from their actual skills and portfolio evidence
+
+# �🚨 HIRING CONSIDERATIONS
 What clients should KNOW before hiring:
 - Will they need supervision? How much?
 - Can they work independently?
@@ -666,6 +882,15 @@ Concrete guidance for hiring managers:
 - **Team environment**: [What brings out their best work]
 - **Project types**: [What matches their strengths]
 
+## Freelance Project Opportunities
+Based on their demonstrated skills and portfolio patterns, dynamically identify:
+- What specific types of freelancing projects or work can this candidate realistically deliver?
+- Analyze their consistent tech stack usage, domain expertise, and architectural decisions to determine suitable opportunities
+- Consider all possibilities: development work, consulting, code reviews, technical writing, mentoring, etc.
+- For each identified opportunity, specify the complexity level they can handle
+- Indicate independence level: can they deliver end-to-end or need client collaboration?
+- DO NOT use generic placeholders - derive everything from their actual cross-project evidence
+
 ## Comprehensive Skill Assessment
 Realistic view of their capabilities across major areas:
 - Strengths (what they clearly excel at)
@@ -754,6 +979,15 @@ JSON SCHEMA TO EXTRACT:
   "frameworks": [<major frameworks only>],
   "domains": [<industry categories>],
   "best_for_projects": [<project type descriptions>],
+  "freelance_opportunities": [
+    {
+      "project_type": <string: dynamically identified type of work/project>,
+      "description": <string: what this work involves>,
+      "complexity": <string: "simple" | "medium" | "complex">,
+      "independence_level": <string: "fully_independent" | "minimal_guidance" | "needs_collaboration" | "requires_mentorship">,
+      "estimated_delivery_capability": <string: brief note on their ability to deliver this>
+    }
+  ],
   "supervision_level": <string: "independent" | "standard" | "active_mentorship" | "learning_focused">,
   "estimated_hourly_rate": <number or null>,
   "project_count": <number>,
@@ -780,6 +1014,12 @@ EXTRACTION RULES:
 - frameworks: only proven frameworks they've actually used in projects
 - domains: industry categories (e-commerce, fintech, data processing, etc.) NOT project names
 - best_for_projects: specific types they're equipped for (API-first backends, responsive UI, data pipeline work, etc.)
+- freelance_opportunities: DYNAMICALLY IDENTIFY from their portfolio - do NOT use generic examples:
+  * Analyze their tech stack, domains, and project patterns to determine what freelance work they can take
+  * Each opportunity must be derived from actual evidence in their portfolio
+  * project_type should be specific (e.g., if they built APIs, they can take "Backend API Development")
+  * Be realistic about complexity and independence based on their demonstrated skills
+  * Include diverse opportunity types: development, consulting, reviews, documentation, etc.
 - primary_strengths: extract from evidence, be specific (not "good at coding" but "consistently implements clean REST APIs")
 - years_of_experience: estimate from portfolio evidence, use null if unclear
 - red_flags: ONLY include legitimate concerns (gaps, limitations, areas of weakness) - never invent problems
@@ -819,6 +1059,355 @@ Remember: You are a database administrator ensuring data quality. This data powe
 
         return state
 
+    # =========================================================================
+    # AGENT 7: PERSISTENCE (Database Storage)
+    # =========================================================================
+    def persistence_node(self, state: CandidateAssessmentState) -> CandidateAssessmentState:
+        """
+        The Persistence Agent: Saves all assessment data to databases
+        - Structured data → Supabase (PostgreSQL) - single candidates table
+        - Vector embeddings → Qdrant - biography, blueprints, evidence, reports
+        """
+        if not DATABASE_AVAILABLE:
+            logger.warning("⚠️ Database not available - skipping persistence")
+            state.metadata["persistence_status"] = "skipped_no_database"
+            return state
+
+        logger.info("💾 Agent 7: Persistence - Saving to databases")
+        start_time = time.time()
+
+        try:
+            # Initialize database clients
+            db = get_supabase_client()
+            vector_db = get_qdrant_client()
+            embedder = get_embedder(embedder_type="google")
+
+            # Collect repo URLs from projects
+            repo_urls = [p.repo_url for p in state.projects if p.repo_url]
+
+            # Prepare candidate data for Supabase (structured only)
+            candidate_data = {
+                "candidate_id": state.candidate_id,
+                "repo_urls": repo_urls,
+                "project_count": len(state.projects),
+                # vetted_score, tech_stack[], domains[], etc.
+                **state.encoded_data
+            }
+
+            # Save to Supabase (single table, no projects table)
+            supabase_success = False
+            logger.info("📝 Saving structured data to Supabase...")
+            try:
+                candidate_record = db.create_candidate(candidate_data)
+                logger.info(
+                    f"✅ Saved candidate {state.candidate_id} to Supabase")
+                supabase_success = True
+            except Exception as supabase_error:
+                logger.error(
+                    f"⚠️ Supabase failed (will continue to Qdrant): {supabase_error}")
+                state.metadata["supabase_error"] = str(supabase_error)
+
+            # Save vector embeddings to Qdrant (all unstructured text)
+            # This runs even if Supabase fails
+            logger.info(
+                "🔮 Generating and saving vector embeddings to Qdrant...")
+            qdrant_stored = {"biography": False,
+                             "blueprints": 0, "evidence": 0, "reports": 0, "unified": 0}
+
+            # 1. Biography embedding (includes client_match_profile)
+            biography_text = state.biography or ""
+            client_match = state.encoded_data.get("client_match_profile", "")
+            full_bio = f"{biography_text}\n\n{client_match}".strip()
+
+            if full_bio:
+                logger.info("  → Embedding biography...")
+                bio_embedding = embedder(full_bio)
+                if hasattr(bio_embedding, 'data'):
+                    bio_embedding = bio_embedding.data[0].embedding if hasattr(
+                        bio_embedding.data[0], 'embedding') else list(bio_embedding.data)
+                vector_db.store_biography(
+                    candidate_id=state.candidate_id,
+                    biography_text=full_bio,
+                    embedding=bio_embedding,
+                    metadata={
+                        "vetted_score": state.encoded_data.get("vetted_score"),
+                        "readiness_level": state.encoded_data.get("readiness_level")
+                    }
+                )
+                # Also store in unified collection
+                vector_db.store_unified_biography(
+                    candidate_id=state.candidate_id,
+                    biography_text=full_bio,
+                    embedding=bio_embedding,
+                    metadata={
+                        "vetted_score": state.encoded_data.get("vetted_score"),
+                        "readiness_level": state.encoded_data.get("readiness_level")
+                    }
+                )
+                qdrant_stored["biography"] = True
+                qdrant_stored["unified"] += 1
+                logger.info("  ✓ Biography stored in Qdrant (+ unified)")
+
+            # 2. Project embeddings (blueprint, evidence, report)
+            for project in state.projects:
+                logger.info(f"  → Processing project: {project.project_id}")
+
+                # Blueprint embedding
+                if project.blueprint:
+                    logger.info(f"    → Embedding blueprint...")
+                    bp_embedding = embedder(project.blueprint)
+                    if hasattr(bp_embedding, 'data'):
+                        bp_embedding = bp_embedding.data[0].embedding if hasattr(
+                            bp_embedding.data[0], 'embedding') else list(bp_embedding.data)
+                    vector_db.store_blueprint(
+                        candidate_id=state.candidate_id,
+                        project_id=project.project_id,
+                        blueprint_text=project.blueprint,
+                        embedding=bp_embedding,
+                        tech_stack=state.encoded_data.get("tech_stack", [])
+                    )
+                    # Also store in unified collection
+                    vector_db.store_unified_blueprint(
+                        candidate_id=state.candidate_id,
+                        project_id=project.project_id,
+                        blueprint_text=project.blueprint,
+                        embedding=bp_embedding,
+                        tech_stack=state.encoded_data.get("tech_stack", [])
+                    )
+                    qdrant_stored["blueprints"] += 1
+                    qdrant_stored["unified"] += 1
+                    logger.info(f"    ✓ Blueprint stored (+ unified)")
+
+                # Evidence embedding
+                if project.evidence:
+                    logger.info(f"    → Embedding evidence...")
+                    ev_embedding = embedder(project.evidence)
+                    if hasattr(ev_embedding, 'data'):
+                        ev_embedding = ev_embedding.data[0].embedding if hasattr(
+                            ev_embedding.data[0], 'embedding') else list(ev_embedding.data)
+                    vector_db.store_evidence(
+                        candidate_id=state.candidate_id,
+                        project_id=project.project_id,
+                        evidence_text=project.evidence,
+                        embedding=ev_embedding
+                    )
+                    # Also store in unified collection
+                    vector_db.store_unified_evidence(
+                        candidate_id=state.candidate_id,
+                        project_id=project.project_id,
+                        evidence_text=project.evidence,
+                        embedding=ev_embedding
+                    )
+                    qdrant_stored["evidence"] += 1
+                    qdrant_stored["unified"] += 1
+                    logger.info(f"    ✓ Evidence stored (+ unified)")
+
+                # Report embedding
+                if project.report:
+                    logger.info(f"    → Embedding report...")
+                    rp_embedding = embedder(project.report)
+                    if hasattr(rp_embedding, 'data'):
+                        rp_embedding = rp_embedding.data[0].embedding if hasattr(
+                            rp_embedding.data[0], 'embedding') else list(rp_embedding.data)
+                    vector_db.store_report(
+                        candidate_id=state.candidate_id,
+                        project_id=project.project_id,
+                        report_text=project.report,
+                        embedding=rp_embedding,
+                        vetted_score=state.encoded_data.get("vetted_score"),
+                        readiness_level=state.encoded_data.get(
+                            "readiness_level")
+                    )
+                    # Also store in unified collection
+                    vector_db.store_unified_report(
+                        candidate_id=state.candidate_id,
+                        project_id=project.project_id,
+                        report_text=project.report,
+                        embedding=rp_embedding,
+                        vetted_score=state.encoded_data.get("vetted_score"),
+                        readiness_level=state.encoded_data.get(
+                            "readiness_level")
+                    )
+                    qdrant_stored["reports"] += 1
+                    qdrant_stored["unified"] += 1
+                    logger.info(f"    ✓ Report stored (+ unified)")
+
+                # NOTE: Repository document embeddings are stored during ingestion (data_pipeline.py)
+
+            # 3. Combined skills embedding (for matching)
+            logger.info("  → Embedding combined skills...")
+            skills_text = self._build_skills_text(state)
+            if skills_text:
+                skills_embedding = embedder(skills_text)
+                if hasattr(skills_embedding, 'data'):
+                    skills_embedding = skills_embedding.data[0].embedding if hasattr(
+                        skills_embedding.data[0], 'embedding') else list(skills_embedding.data)
+
+                # Extract freelance opportunity types for filtering
+                freelance_types = [
+                    opp.get("project_type", "")
+                    for opp in state.encoded_data.get("freelance_opportunities", [])
+                ]
+
+                vector_db.store_skills(
+                    candidate_id=state.candidate_id,
+                    skills_text=skills_text,
+                    embedding=skills_embedding,
+                    tech_stack=state.encoded_data.get("tech_stack", []),
+                    domains=state.encoded_data.get("domains", []),
+                    freelance_opportunities=freelance_types,
+                    vetted_score=state.encoded_data.get("vetted_score")
+                )
+                # Also store in unified collection
+                vector_db.store_unified_skills(
+                    candidate_id=state.candidate_id,
+                    skills_text=skills_text,
+                    embedding=skills_embedding,
+                    tech_stack=state.encoded_data.get("tech_stack", []),
+                    domains=state.encoded_data.get("domains", []),
+                    freelance_opportunities=freelance_types,
+                    vetted_score=state.encoded_data.get("vetted_score")
+                )
+                qdrant_stored["unified"] += 1
+                logger.info("  ✓ Skills stored (+ unified)")
+
+            duration = time.time() - start_time
+            logger.info(f"✅ Persistence complete in {duration:.2f}s")
+            logger.info(
+                f"   Supabase: {'✓' if supabase_success else '✗ FAILED'}")
+            logger.info(
+                f"   Qdrant: bio={qdrant_stored['biography']}, blueprints={qdrant_stored['blueprints']}, evidence={qdrant_stored['evidence']}, reports={qdrant_stored['reports']}, unified={qdrant_stored['unified']}")
+
+            if supabase_success:
+                state.metadata["persistence_status"] = "success"
+            else:
+                state.metadata["persistence_status"] = "partial_qdrant_only"
+            state.metadata["qdrant_stored"] = qdrant_stored
+
+        except Exception as e:
+            logger.error(f"❌ Persistence failed: {str(e)}", exc_info=True)
+            state.metadata["persistence_status"] = f"error: {str(e)}"
+            state.metadata["persistence_error"] = str(e)
+
+        return state
+
+    def _build_skills_text(self, state: CandidateAssessmentState) -> str:
+        """
+        Build a combined skills text for embedding that captures:
+        - Primary strengths
+        - Tech stack
+        - Domains
+        - Freelance opportunities
+        - Best fit projects
+        """
+        parts = []
+        encoded = state.encoded_data
+
+        if encoded.get("primary_strengths"):
+            parts.append("Strengths: " +
+                         ", ".join(encoded["primary_strengths"]))
+
+        if encoded.get("tech_stack"):
+            parts.append("Technologies: " + ", ".join(encoded["tech_stack"]))
+
+        if encoded.get("frameworks"):
+            parts.append("Frameworks: " + ", ".join(encoded["frameworks"]))
+
+        if encoded.get("domains"):
+            parts.append("Domains: " + ", ".join(encoded["domains"]))
+
+        if encoded.get("best_for_projects"):
+            parts.append("Best for: " +
+                         ", ".join(encoded["best_for_projects"]))
+
+        if encoded.get("freelance_opportunities"):
+            opp_texts = []
+            for opp in encoded["freelance_opportunities"]:
+                opp_text = f"{opp.get('project_type', '')} ({opp.get('complexity', '')})"
+                if opp.get('description'):
+                    opp_text += f": {opp['description']}"
+                opp_texts.append(opp_text)
+            parts.append("Can deliver: " + "; ".join(opp_texts))
+
+        if encoded.get("ideal_team_role"):
+            parts.append(f"Ideal role: {encoded['ideal_team_role']}")
+
+        if encoded.get("client_match_profile"):
+            parts.append(
+                f"Best client match: {encoded['client_match_profile']}")
+
+        return "\n".join(parts)
+
+    def _store_repo_documents_to_qdrant(
+        self,
+        vector_db,
+        candidate_id: str,
+        project_id: str,
+        documents: List[Document]
+    ) -> int:
+        """
+        Store repository document embeddings to Qdrant.
+
+        Documents already have embeddings from the data pipeline,
+        so we just need to batch store them.
+
+        Args:
+            vector_db: Qdrant client instance
+            candidate_id: Candidate identifier
+            project_id: Project identifier
+            documents: List of Document objects with .vector attribute
+
+        Returns:
+            Number of documents stored
+        """
+        if not documents:
+            return 0
+
+        # Prepare documents and embeddings
+        doc_data = []
+        embeddings = []
+
+        for doc in documents:
+            # Check if document has embedding
+            if not hasattr(doc, 'vector') or doc.vector is None:
+                continue
+
+            doc_data.append({
+                "file_path": doc.meta_data.get("file_path", ""),
+                "text": doc.text,
+                "file_type": doc.meta_data.get("type", ""),
+                "is_code": doc.meta_data.get("is_code", True)
+            })
+            embeddings.append(doc.vector)
+
+        if not doc_data:
+            logger.warning(
+                f"No documents with embeddings found for {project_id}")
+            return 0
+
+        try:
+            # Store in batches
+            batch_size = 100
+            total_stored = 0
+
+            for i in range(0, len(doc_data), batch_size):
+                batch_docs = doc_data[i:i + batch_size]
+                batch_embeddings = embeddings[i:i + batch_size]
+
+                stored = vector_db.store_repo_documents_batch(
+                    candidate_id=candidate_id,
+                    project_id=project_id,
+                    documents=batch_docs,
+                    embeddings=batch_embeddings
+                )
+                total_stored += stored
+
+            return total_stored
+
+        except Exception as e:
+            logger.error(f"Failed to store repo documents: {e}")
+            return 0
+
 
 # ============================================================================
 # BUILD LANGGRAPH WORKFLOW
@@ -832,8 +1421,12 @@ def create_assessment_workflow():
     INPUT 
     → ARCHITECT → DETECTIVE → ANALYST → REPORTER
     → (repeat for each project)
-    → BIOGRAPHER → ENCODER
+    → BIOGRAPHER → ENCODER → PERSISTENCE
     → OUTPUT
+
+    Persistence saves to:
+    - Supabase (PostgreSQL): Structured candidate data
+    - Qdrant: Vector embeddings for semantic search
     """
 
     agents = LangGraphAgents()
@@ -848,6 +1441,7 @@ def create_assessment_workflow():
     workflow.add_node("reporter", agents.reporter_node)
     workflow.add_node("biographer", agents.biographer_node)
     workflow.add_node("encoder", agents.encoder_node)
+    workflow.add_node("persistence", agents.persistence_node)
 
     # Define edges (workflow routing)
     workflow.add_edge("architect", "detective")
@@ -855,7 +1449,8 @@ def create_assessment_workflow():
     workflow.add_edge("analyst", "reporter")
     workflow.add_edge("reporter", "biographer")
     workflow.add_edge("biographer", "encoder")
-    workflow.add_edge("encoder", END)
+    workflow.add_edge("encoder", "persistence")
+    workflow.add_edge("persistence", END)
 
     # Set entry point
     workflow.set_entry_point("architect")

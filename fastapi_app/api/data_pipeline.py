@@ -9,7 +9,6 @@ import logging
 import base64
 import glob
 from adalflow.utils import get_adalflow_default_root_path
-from adalflow.core.db import LocalDB
 from api.config import configs, DEFAULT_EXCLUDED_DIRS, DEFAULT_EXCLUDED_FILES
 from api.ollama_patch import OllamaDocumentProcessor
 from urllib.parse import urlparse, urlunparse, quote
@@ -21,8 +20,19 @@ from api.tools.embedder import get_embedder
 # Configure logging
 logger = logging.getLogger(__name__)
 
+# Database imports for vector storage
+try:
+    from database import get_qdrant_client
+    QDRANT_AVAILABLE = True
+    logger.info("✅ Qdrant client available for vector storage")
+except ImportError as e:
+    QDRANT_AVAILABLE = False
+    logger.warning(
+        f"Qdrant client not available - repo documents will not be persisted to vector DB: {e}")
+
 # Maximum token limit for OpenAI embedding models
 MAX_EMBEDDING_TOKENS = 8192
+
 
 def count_tokens(text: str, embedder_type: str = None, is_ollama_embedder: bool = None) -> int:
     """
@@ -42,7 +52,7 @@ def count_tokens(text: str, embedder_type: str = None, is_ollama_embedder: bool 
         # Handle backward compatibility
         if embedder_type is None and is_ollama_embedder is not None:
             embedder_type = 'ollama' if is_ollama_embedder else None
-        
+
         # Determine embedder type if not specified
         if embedder_type is None:
             from api.config import get_embedder_type
@@ -65,6 +75,7 @@ def count_tokens(text: str, embedder_type: str = None, is_ollama_embedder: bool 
         logger.warning(f"Error counting tokens with tiktoken: {e}")
         # Rough approximation: 4 characters per token
         return len(text) // 4
+
 
 def download_repo(repo_url: str, local_path: str, repo_type: str = None, access_token: str = None) -> str:
     """
@@ -92,7 +103,8 @@ def download_repo(repo_url: str, local_path: str, repo_type: str = None, access_
         # Check if repository already exists
         if os.path.exists(local_path) and os.listdir(local_path):
             # Directory exists and is not empty
-            logger.warning(f"Repository already exists at {local_path}. Using existing repository.")
+            logger.warning(
+                f"Repository already exists at {local_path}. Using existing repository.")
             return f"Using existing repository at {local_path}"
 
         # Ensure the local path exists
@@ -108,13 +120,16 @@ def download_repo(repo_url: str, local_path: str, repo_type: str = None, access_
             if repo_type == "github":
                 # Format: https://{token}@{domain}/owner/repo.git
                 # Works for both github.com and enterprise GitHub domains
-                clone_url = urlunparse((parsed.scheme, f"{encoded_token}@{parsed.netloc}", parsed.path, '', '', ''))
+                clone_url = urlunparse(
+                    (parsed.scheme, f"{encoded_token}@{parsed.netloc}", parsed.path, '', '', ''))
             elif repo_type == "gitlab":
                 # Format: https://oauth2:{token}@gitlab.com/owner/repo.git
-                clone_url = urlunparse((parsed.scheme, f"oauth2:{encoded_token}@{parsed.netloc}", parsed.path, '', '', ''))
+                clone_url = urlunparse(
+                    (parsed.scheme, f"oauth2:{encoded_token}@{parsed.netloc}", parsed.path, '', '', ''))
             elif repo_type == "bitbucket":
                 # Format: https://x-token-auth:{token}@bitbucket.org/owner/repo.git
-                clone_url = urlunparse((parsed.scheme, f"x-token-auth:{encoded_token}@{parsed.netloc}", parsed.path, '', '', ''))
+                clone_url = urlunparse(
+                    (parsed.scheme, f"x-token-auth:{encoded_token}@{parsed.netloc}", parsed.path, '', '', ''))
 
             logger.info("Using access token for authentication")
 
@@ -144,12 +159,14 @@ def download_repo(repo_url: str, local_path: str, repo_type: str = None, access_
     except Exception as e:
         raise ValueError(f"An unexpected error occurred: {str(e)}")
 
+
 # Alias for backward compatibility
 download_github_repo = download_repo
 
-def read_all_documents(path: str, embedder_type: str = None, is_ollama_embedder: bool = None, 
-                      excluded_dirs: List[str] = None, excluded_files: List[str] = None,
-                      included_dirs: List[str] = None, included_files: List[str] = None):
+
+def read_all_documents(path: str, embedder_type: str = None, is_ollama_embedder: bool = None,
+                       excluded_dirs: List[str] = None, excluded_files: List[str] = None,
+                       included_dirs: List[str] = None, included_files: List[str] = None):
     """
     Recursively reads all documents in a directory and its subdirectories.
 
@@ -181,7 +198,8 @@ def read_all_documents(path: str, embedder_type: str = None, is_ollama_embedder:
     doc_extensions = [".md", ".txt", ".rst", ".json", ".yaml", ".yml"]
 
     # Determine filtering mode: inclusion or exclusion
-    use_inclusion_mode = (included_dirs is not None and len(included_dirs) > 0) or (included_files is not None and len(included_files) > 0)
+    use_inclusion_mode = (included_dirs is not None and len(included_dirs) > 0) or (
+        included_files is not None and len(included_files) > 0)
 
     if use_inclusion_mode:
         # Inclusion mode: only process specified directories and files
@@ -204,11 +222,13 @@ def read_all_documents(path: str, embedder_type: str = None, is_ollama_embedder:
 
         # Add any additional excluded directories from config
         if "file_filters" in configs and "excluded_dirs" in configs["file_filters"]:
-            final_excluded_dirs.update(configs["file_filters"]["excluded_dirs"])
+            final_excluded_dirs.update(
+                configs["file_filters"]["excluded_dirs"])
 
         # Add any additional excluded files from config
         if "file_filters" in configs and "excluded_files" in configs["file_filters"]:
-            final_excluded_files.update(configs["file_filters"]["excluded_files"])
+            final_excluded_files.update(
+                configs["file_filters"]["excluded_files"])
 
         # Add any explicitly provided excluded directories and files
         if excluded_dirs is not None:
@@ -230,7 +250,7 @@ def read_all_documents(path: str, embedder_type: str = None, is_ollama_embedder:
     logger.info(f"Reading documents from {path}")
 
     def should_process_file(file_path: str, use_inclusion: bool, included_dirs: List[str], included_files: List[str],
-                           excluded_dirs: List[str], excluded_files: List[str]) -> bool:
+                            excluded_dirs: List[str], excluded_files: List[str]) -> bool:
         """
         Determine if a file should be processed based on inclusion/exclusion rules.
 
@@ -321,7 +341,8 @@ def read_all_documents(path: str, embedder_type: str = None, is_ollama_embedder:
                     # Check token count
                     token_count = count_tokens(content, embedder_type)
                     if token_count > MAX_EMBEDDING_TOKENS * 10:
-                        logger.warning(f"Skipping large file {relative_path}: Token count ({token_count}) exceeds limit")
+                        logger.warning(
+                            f"Skipping large file {relative_path}: Token count ({token_count}) exceeds limit")
                         continue
 
                     doc = Document(
@@ -355,7 +376,8 @@ def read_all_documents(path: str, embedder_type: str = None, is_ollama_embedder:
                     # Check token count
                     token_count = count_tokens(content, embedder_type)
                     if token_count > MAX_EMBEDDING_TOKENS:
-                        logger.warning(f"Skipping large file {relative_path}: Token count ({token_count}) exceeds limit")
+                        logger.warning(
+                            f"Skipping large file {relative_path}: Token count ({token_count}) exceeds limit")
                         continue
 
                     doc = Document(
@@ -376,6 +398,7 @@ def read_all_documents(path: str, embedder_type: str = None, is_ollama_embedder:
     logger.info(f"Found {len(documents)} documents")
     return documents
 
+
 def prepare_data_pipeline(embedder_type: str = None, is_ollama_embedder: bool = None):
     """
     Creates and returns the data transformation pipeline.
@@ -394,7 +417,7 @@ def prepare_data_pipeline(embedder_type: str = None, is_ollama_embedder: bool = 
     # Handle backward compatibility
     if embedder_type is None and is_ollama_embedder is not None:
         embedder_type = 'ollama' if is_ollama_embedder else None
-    
+
     # Determine embedder type if not specified
     if embedder_type is None:
         embedder_type = get_embedder_type()
@@ -420,37 +443,125 @@ def prepare_data_pipeline(embedder_type: str = None, is_ollama_embedder: bool = 
     )  # sequential will chain together splitter and embedder
     return data_transformer
 
-def transform_documents_and_save_to_db(
-    documents: List[Document], db_path: str, embedder_type: str = None, is_ollama_embedder: bool = None
-) -> LocalDB:
+
+def transform_and_embed_documents(
+    documents: List[Document],
+    embedder_type: str = None,
+    candidate_id: str = None,
+    project_id: str = None
+) -> List[Document]:
     """
-    Transforms a list of documents and saves them to a local database.
+    Transforms documents (split + embed) and stores to Qdrant directly.
+    No LocalDB/pickle file storage.
 
     Args:
-        documents (list): A list of `Document` objects.
-        db_path (str): The path to the local database file.
-        embedder_type (str, optional): The embedder type ('openai', 'google', 'ollama').
-                                     If None, will be determined from configuration.
-        is_ollama_embedder (bool, optional): DEPRECATED. Use embedder_type instead.
-                                           If None, will be determined from configuration.
+        documents: List of Document objects
+        embedder_type: The embedder type ('openai', 'google', 'ollama')
+        candidate_id: Candidate ID for Qdrant storage
+        project_id: Project ID for Qdrant storage
+
+    Returns:
+        List of transformed documents with embeddings
     """
     # Get the data transformer
-    data_transformer = prepare_data_pipeline(embedder_type, is_ollama_embedder)
+    data_transformer = prepare_data_pipeline(embedder_type)
 
-    # Save the documents to a local database
-    db = LocalDB()
-    db.register_transformer(transformer=data_transformer, key="split_and_embed")
-    db.load(documents)
-    db.transform(key="split_and_embed")
-    os.makedirs(os.path.dirname(db_path), exist_ok=True)
-    db.save_state(filepath=db_path)
-    return db
+    # Transform documents (split and embed)
+    logger.info(f"Transforming {len(documents)} documents...")
+    transformed_docs = data_transformer(documents)
+    logger.info(
+        f"Transformed into {len(transformed_docs)} chunks with embeddings")
+
+    # Store to Qdrant directly
+    if candidate_id and project_id and QDRANT_AVAILABLE:
+        stored_count = store_documents_to_qdrant(
+            transformed_docs, candidate_id, project_id)
+        logger.info(f"📦 Stored {stored_count} documents to Qdrant")
+    elif not QDRANT_AVAILABLE:
+        logger.warning("⚠️ Qdrant not available - embeddings not persisted")
+
+    return transformed_docs
+
+
+def store_documents_to_qdrant(
+    documents: List[Document],
+    candidate_id: str,
+    project_id: str
+) -> int:
+    """
+    Store embedded documents to Qdrant vector database.
+
+    This function takes documents that already have embeddings (vectors) 
+    and stores them in Qdrant for persistent semantic search.
+
+    Args:
+        documents: List of Document objects with embeddings (must have .vector attribute)
+        candidate_id: Candidate identifier
+        project_id: Project/repository identifier
+
+    Returns:
+        Number of documents stored
+    """
+    if not QDRANT_AVAILABLE:
+        logger.warning("Qdrant not available - skipping document storage")
+        return 0
+
+    try:
+        vector_db = get_qdrant_client()
+
+        # Prepare documents and embeddings for batch storage
+        doc_data = []
+        embeddings = []
+
+        for doc in documents:
+            # Check if document has embedding
+            if not hasattr(doc, 'vector') or doc.vector is None:
+                logger.warning(
+                    f"Document missing embedding: {doc.meta_data.get('file_path', 'unknown')}")
+                continue
+
+            doc_data.append({
+                "file_path": doc.meta_data.get("file_path", ""),
+                "text": doc.text,
+                "file_type": doc.meta_data.get("type", ""),
+                "is_code": doc.meta_data.get("is_code", True)
+            })
+            embeddings.append(doc.vector)
+
+        if not doc_data:
+            logger.warning("No documents with embeddings to store")
+            return 0
+
+        # Store in batches of 100 to avoid memory issues
+        batch_size = 100
+        total_stored = 0
+
+        for i in range(0, len(doc_data), batch_size):
+            batch_docs = doc_data[i:i + batch_size]
+            batch_embeddings = embeddings[i:i + batch_size]
+
+            stored = vector_db.store_repo_documents_batch(
+                candidate_id=candidate_id,
+                project_id=project_id,
+                documents=batch_docs,
+                embeddings=batch_embeddings
+            )
+            total_stored += stored
+
+        logger.info(
+            f"Stored {total_stored} documents to Qdrant for project: {project_id}")
+        return total_stored
+
+    except Exception as e:
+        logger.error(f"Failed to store documents to Qdrant: {e}")
+        return 0
+
 
 def get_github_file_content(repo_url: str, file_path: str, access_token: str = None) -> str:
     """
     Retrieves the content of a file from a GitHub repository using the GitHub API.
     Supports both public GitHub (github.com) and GitHub Enterprise (custom domains).
-    
+
     Args:
         repo_url (str): The URL of the GitHub repository 
                        (e.g., "https://github.com/username/repo" or "https://github.company.com/username/repo")
@@ -472,7 +583,8 @@ def get_github_file_content(repo_url: str, file_path: str, access_token: str = N
         # Check if it's a GitHub-like URL structure
         path_parts = parsed_url.path.strip('/').split('/')
         if len(path_parts) < 2:
-            raise ValueError("Invalid GitHub URL format - expected format: https://domain/owner/repo")
+            raise ValueError(
+                "Invalid GitHub URL format - expected format: https://domain/owner/repo")
 
         owner = path_parts[-2]
         repo = path_parts[-1].replace(".git", "")
@@ -484,7 +596,7 @@ def get_github_file_content(repo_url: str, file_path: str, access_token: str = N
         else:
             # GitHub Enterprise - API is typically at https://domain/api/v3/
             api_base = f"{parsed_url.scheme}://{parsed_url.netloc}/api/v3"
-        
+
         # Use GitHub API to get file content
         # The API endpoint for getting file content is: /repos/{owner}/{repo}/contents/{path}
         api_url = f"{api_base}/repos/{owner}/{repo}/contents/{file_path}"
@@ -516,12 +628,14 @@ def get_github_file_content(repo_url: str, file_path: str, access_token: str = N
                 content = base64.b64decode(content_base64).decode("utf-8")
                 return content
             else:
-                raise ValueError(f"Unexpected encoding: {content_data['encoding']}")
+                raise ValueError(
+                    f"Unexpected encoding: {content_data['encoding']}")
         else:
             raise ValueError("File content not found in GitHub API response")
 
     except Exception as e:
         raise ValueError(f"Failed to get file content: {str(e)}")
+
 
 def get_gitlab_file_content(repo_url: str, file_path: str, access_token: str = None) -> str:
     """
@@ -549,7 +663,8 @@ def get_gitlab_file_content(repo_url: str, file_path: str, access_token: str = N
             gitlab_domain += f":{parsed_url.port}"
         path_parts = parsed_url.path.strip("/").split("/")
         if len(path_parts) < 2:
-            raise ValueError("Invalid GitLab URL format — expected something like https://gitlab.domain.com/group/project")
+            raise ValueError(
+                "Invalid GitLab URL format — expected something like https://gitlab.domain.com/group/project")
 
         # Build project path and encode for API
         project_path = "/".join(path_parts).replace(".git", "")
@@ -565,17 +680,20 @@ def get_gitlab_file_content(repo_url: str, file_path: str, access_token: str = N
             project_headers = {}
             if access_token:
                 project_headers["PRIVATE-TOKEN"] = access_token
-            
-            project_response = requests.get(project_info_url, headers=project_headers)
+
+            project_response = requests.get(
+                project_info_url, headers=project_headers)
             if project_response.status_code == 200:
                 project_data = project_response.json()
                 default_branch = project_data.get('default_branch', 'main')
                 logger.info(f"Found default branch: {default_branch}")
             else:
-                logger.warning(f"Could not fetch project info, using 'main' as default branch")
+                logger.warning(
+                    f"Could not fetch project info, using 'main' as default branch")
                 default_branch = 'main'
         except Exception as e:
-            logger.warning(f"Error fetching project info: {e}, using 'main' as default branch")
+            logger.warning(
+                f"Error fetching project info: {e}, using 'main' as default branch")
             default_branch = 'main'
 
         api_url = f"{gitlab_domain}/api/v4/projects/{encoded_project_path}/repository/files/{encoded_file_path}/raw?ref={default_branch}"
@@ -596,7 +714,8 @@ def get_gitlab_file_content(repo_url: str, file_path: str, access_token: str = N
             try:
                 error_data = json.loads(content)
                 if "message" in error_data:
-                    raise ValueError(f"GitLab API error: {error_data['message']}")
+                    raise ValueError(
+                        f"GitLab API error: {error_data['message']}")
             except json.JSONDecodeError:
                 pass
 
@@ -604,6 +723,7 @@ def get_gitlab_file_content(repo_url: str, file_path: str, access_token: str = N
 
     except Exception as e:
         raise ValueError(f"Failed to get file content: {str(e)}")
+
 
 def get_bitbucket_file_content(repo_url: str, file_path: str, access_token: str = None) -> str:
     """
@@ -636,17 +756,20 @@ def get_bitbucket_file_content(repo_url: str, file_path: str, access_token: str 
             repo_headers = {}
             if access_token:
                 repo_headers["Authorization"] = f"Bearer {access_token}"
-            
+
             repo_response = requests.get(repo_info_url, headers=repo_headers)
             if repo_response.status_code == 200:
                 repo_data = repo_response.json()
-                default_branch = repo_data.get('mainbranch', {}).get('name', 'main')
+                default_branch = repo_data.get(
+                    'mainbranch', {}).get('name', 'main')
                 logger.info(f"Found default branch: {default_branch}")
             else:
-                logger.warning(f"Could not fetch repository info, using 'main' as default branch")
+                logger.warning(
+                    f"Could not fetch repository info, using 'main' as default branch")
                 default_branch = 'main'
         except Exception as e:
-            logger.warning(f"Error fetching repository info: {e}, using 'main' as default branch")
+            logger.warning(
+                f"Error fetching repository info: {e}, using 'main' as default branch")
             default_branch = 'main'
 
         # Use Bitbucket API to get file content
@@ -663,13 +786,17 @@ def get_bitbucket_file_content(repo_url: str, file_path: str, access_token: str 
             if response.status_code == 200:
                 content = response.text
             elif response.status_code == 404:
-                raise ValueError("File not found on Bitbucket. Please check the file path and repository.")
+                raise ValueError(
+                    "File not found on Bitbucket. Please check the file path and repository.")
             elif response.status_code == 401:
-                raise ValueError("Unauthorized access to Bitbucket. Please check your access token.")
+                raise ValueError(
+                    "Unauthorized access to Bitbucket. Please check your access token.")
             elif response.status_code == 403:
-                raise ValueError("Forbidden access to Bitbucket. You might not have permission to access this file.")
+                raise ValueError(
+                    "Forbidden access to Bitbucket. You might not have permission to access this file.")
             elif response.status_code == 500:
-                raise ValueError("Internal server error on Bitbucket. Please try again later.")
+                raise ValueError(
+                    "Internal server error on Bitbucket. Please try again later.")
             else:
                 response.raise_for_status()
                 content = response.text
@@ -704,22 +831,26 @@ def get_file_content(repo_url: str, file_path: str, repo_type: str = None, acces
     elif repo_type == "bitbucket":
         return get_bitbucket_file_content(repo_url, file_path, access_token)
     else:
-        raise ValueError("Unsupported repository type. Only GitHub, GitLab, and Bitbucket are supported.")
+        raise ValueError(
+            "Unsupported repository type. Only GitHub, GitLab, and Bitbucket are supported.")
+
 
 class DatabaseManager:
     """
-    Manages the creation, loading, transformation, and persistence of LocalDB instances.
+    Manages repository ingestion: clone, read files, embed, and store to Qdrant.
+    No local pickle/LocalDB caching.
     """
 
     def __init__(self):
-        self.db = None
         self.repo_url_or_path = None
         self.repo_paths = None
 
     def prepare_database(self, repo_url_or_path: str, repo_type: str = None, access_token: str = None,
                          embedder_type: str = None, is_ollama_embedder: bool = None,
                          excluded_dirs: List[str] = None, excluded_files: List[str] = None,
-                         included_dirs: List[str] = None, included_files: List[str] = None) -> List[Document]:
+                         included_dirs: List[str] = None, included_files: List[str] = None,
+                         candidate_id: str = None, project_id: str = None,
+                         store_to_qdrant: bool = True) -> List[Document]:
         """
         Create a new database from the repository.
 
@@ -735,6 +866,9 @@ class DatabaseManager:
             excluded_files (List[str], optional): List of file patterns to exclude from processing
             included_dirs (List[str], optional): List of directories to include exclusively
             included_files (List[str], optional): List of file patterns to include exclusively
+            candidate_id (str, optional): Candidate ID for Qdrant storage
+            project_id (str, optional): Project ID for Qdrant storage
+            store_to_qdrant (bool): Whether to store documents to Qdrant vector DB
 
         Returns:
             List[Document]: List of Document objects
@@ -742,17 +876,28 @@ class DatabaseManager:
         # Handle backward compatibility
         if embedder_type is None and is_ollama_embedder is not None:
             embedder_type = 'ollama' if is_ollama_embedder else None
-        
+
         self.reset_database()
         self._create_repo(repo_url_or_path, repo_type, access_token)
-        return self.prepare_db_index(embedder_type=embedder_type, excluded_dirs=excluded_dirs, excluded_files=excluded_files,
-                                   included_dirs=included_dirs, included_files=included_files)
+
+        # Prepare database and store to Qdrant during embedding (not after)
+        documents = self.prepare_db_index(
+            embedder_type=embedder_type,
+            excluded_dirs=excluded_dirs,
+            excluded_files=excluded_files,
+            included_dirs=included_dirs,
+            included_files=included_files,
+            candidate_id=candidate_id,
+            project_id=project_id,
+            store_to_qdrant=store_to_qdrant
+        )
+
+        return documents
 
     def reset_database(self):
         """
-        Reset the database to its initial state.
+        Reset state for new repository processing.
         """
-        self.db = None
         self.repo_url_or_path = None
         self.repo_paths = None
 
@@ -788,14 +933,15 @@ class DatabaseManager:
         try:
             # Strip whitespace to handle URLs with leading/trailing spaces
             repo_url_or_path = repo_url_or_path.strip()
-            
+
             root_path = get_adalflow_default_root_path()
 
             os.makedirs(root_path, exist_ok=True)
             # url
             if repo_url_or_path.startswith("https://") or repo_url_or_path.startswith("http://"):
                 # Extract the repository name from the URL
-                repo_name = self._extract_repo_name_from_url(repo_url_or_path, repo_type)
+                repo_name = self._extract_repo_name_from_url(
+                    repo_url_or_path, repo_type)
                 logger.info(f"Extracted repo name: {repo_name}")
 
                 save_repo_dir = os.path.join(root_path, "repos", repo_name)
@@ -803,14 +949,17 @@ class DatabaseManager:
                 # Check if the repository directory already exists and is not empty
                 if not (os.path.exists(save_repo_dir) and os.listdir(save_repo_dir)):
                     # Only download if the repository doesn't exist or is empty
-                    download_repo(repo_url_or_path, save_repo_dir, repo_type, access_token)
+                    download_repo(repo_url_or_path, save_repo_dir,
+                                  repo_type, access_token)
                 else:
-                    logger.info(f"Repository already exists at {save_repo_dir}. Using existing repository.")
+                    logger.info(
+                        f"Repository already exists at {save_repo_dir}. Using existing repository.")
             else:  # local path
                 repo_name = os.path.basename(repo_url_or_path)
                 save_repo_dir = repo_url_or_path
 
-            save_db_file = os.path.join(root_path, "databases", f"{repo_name}.pkl")
+            save_db_file = os.path.join(
+                root_path, "databases", f"{repo_name}.pkl")
             os.makedirs(save_repo_dir, exist_ok=True)
             os.makedirs(os.path.dirname(save_db_file), exist_ok=True)
 
@@ -825,43 +974,35 @@ class DatabaseManager:
             logger.error(f"Failed to create repository structure: {e}")
             raise
 
-    def prepare_db_index(self, embedder_type: str = None, is_ollama_embedder: bool = None, 
-                        excluded_dirs: List[str] = None, excluded_files: List[str] = None,
-                        included_dirs: List[str] = None, included_files: List[str] = None) -> List[Document]:
+    def prepare_db_index(self, embedder_type: str = None, is_ollama_embedder: bool = None,
+                         excluded_dirs: List[str] = None, excluded_files: List[str] = None,
+                         included_dirs: List[str] = None, included_files: List[str] = None,
+                         candidate_id: str = None, project_id: str = None,
+                         store_to_qdrant: bool = True) -> List[Document]:
         """
-        Prepare the indexed database for the repository.
+        Prepare documents: read files, split, embed, and store to Qdrant.
+        No LocalDB/pickle caching - always fresh from repo.
 
         Args:
-            embedder_type (str, optional): Embedder type to use ('openai', 'google', 'ollama').
-                                         If None, will be determined from configuration.
-            is_ollama_embedder (bool, optional): DEPRECATED. Use embedder_type instead.
-                                               If None, will be determined from configuration.
-            excluded_dirs (List[str], optional): List of directories to exclude from processing
-            excluded_files (List[str], optional): List of file patterns to exclude from processing
-            included_dirs (List[str], optional): List of directories to include exclusively
-            included_files (List[str], optional): List of file patterns to include exclusively
+            embedder_type: Embedder type ('openai', 'google', 'ollama')
+            excluded_dirs: Directories to exclude
+            excluded_files: File patterns to exclude
+            included_dirs: Directories to include exclusively
+            included_files: File patterns to include exclusively
+            candidate_id: Candidate ID for Qdrant storage
+            project_id: Project ID for Qdrant storage
+            store_to_qdrant: Whether to store to Qdrant (default True)
 
         Returns:
-            List[Document]: List of Document objects
+            List[Document]: Transformed documents with embeddings
         """
         # Handle backward compatibility
         if embedder_type is None and is_ollama_embedder is not None:
             embedder_type = 'ollama' if is_ollama_embedder else None
-        # check the database
-        if self.repo_paths and os.path.exists(self.repo_paths["save_db_file"]):
-            logger.info("Loading existing database...")
-            try:
-                self.db = LocalDB.load_state(self.repo_paths["save_db_file"])
-                documents = self.db.get_transformed_data(key="split_and_embed")
-                if documents:
-                    logger.info(f"Loaded {len(documents)} documents from existing database")
-                    return documents
-            except Exception as e:
-                logger.error(f"Error loading existing database: {e}")
-                # Continue to create a new database
 
-        # prepare the database
-        logger.info("Creating new database...")
+        # Read documents from repo
+        logger.info(
+            f"Reading documents from {self.repo_paths['save_repo_dir']}...")
         documents = read_all_documents(
             self.repo_paths["save_repo_dir"],
             embedder_type=embedder_type,
@@ -870,12 +1011,16 @@ class DatabaseManager:
             included_dirs=included_dirs,
             included_files=included_files
         )
-        self.db = transform_documents_and_save_to_db(
-            documents, self.repo_paths["save_db_file"], embedder_type=embedder_type
+        logger.info(f"Read {len(documents)} documents from repo")
+
+        # Transform (split + embed) and store to Qdrant
+        transformed_docs = transform_and_embed_documents(
+            documents,
+            embedder_type=embedder_type,
+            candidate_id=candidate_id,
+            project_id=project_id
         )
-        logger.info(f"Total documents: {len(documents)}")
-        transformed_docs = self.db.get_transformed_data(key="split_and_embed")
-        logger.info(f"Total transformed documents: {len(transformed_docs)}")
+
         return transformed_docs
 
     def prepare_retriever(self, repo_url_or_path: str, repo_type: str = None, access_token: str = None):
