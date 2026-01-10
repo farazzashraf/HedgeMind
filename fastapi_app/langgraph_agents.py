@@ -153,6 +153,10 @@ def semantic_retrieve(
     Returns:
         List of most relevant documents (up to top_k)
     """
+    # If no documents provided, return empty list
+    if not documents:
+        return []
+
     # Try Qdrant first (preferred - uses built-in cosine similarity)
     if use_qdrant and DATABASE_AVAILABLE:
         try:

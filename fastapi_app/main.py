@@ -336,6 +336,9 @@ class AssessmentStatus(BaseModel):
 
 assessments: Dict[str, Dict[str, Any]] = {}
 websocket_connections: Dict[str, List[WebSocket]] = {}
+# Track background tasks and per-assessment locks for safe cancellation and concurrency
+tasks: Dict[str, asyncio.Task] = {}
+assessment_locks: Dict[str, asyncio.Lock] = {}
 
 # ============================================================================
 # LIFESPAN EVENTS
@@ -519,13 +522,24 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
             # Generate project_id for this repo
             project_id = f"project_{idx}"
 
-            docs = db.prepare_database(
+            # Run blocking ingestion in a thread to avoid blocking the event loop
+            # prepare_database signature: (repo_url_or_path, repo_type, access_token, embedder_type, is_ollama_embedder,
+            # excluded_dirs, excluded_files, included_dirs, included_files, candidate_id, project_id, store_to_qdrant)
+            docs = await asyncio.to_thread(
+                db.prepare_database,
                 repo_url,
                 "github",
-                embedder_type="google",
-                candidate_id=state.candidate_id,
-                project_id=project_id,
-                store_to_qdrant=True  # Store repo docs to Qdrant immediately
+                None,
+                "google",
+                None,
+                None,
+                None,
+                None,
+                None,
+                state.candidate_id,
+                project_id,
+                True,
+                assessment_id,
             )
 
             duration = time.time() - start_time
@@ -773,11 +787,24 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
         add_log(assessment_id, "✅ Assessment Complete!", "success")
         add_log(assessment_id, "=" * 50, "success")
 
+    except asyncio.CancelledError:
+        # Task was cancelled (stop requested)
+        logger.info(f"Assessment {assessment_id} cancelled")
+        if assessment_id in assessments:
+            assessments[assessment_id]["status"] = "stopped"
+            assessments[assessment_id]["errors"].append("cancelled")
+            add_log(assessment_id, "⛔ Assessment cancelled", "warning")
+        raise
     except Exception as e:
         logger.error(f"Assessment error: {e}", exc_info=True)
-        assessments[assessment_id]["status"] = "error"
-        assessments[assessment_id]["errors"].append(str(e))
-        add_log(assessment_id, f"ERROR: {str(e)}", "error")
+        if assessment_id in assessments:
+            assessments[assessment_id]["status"] = "error"
+            assessments[assessment_id]["errors"].append(str(e))
+            add_log(assessment_id, f"ERROR: {str(e)}", "error")
+    finally:
+        # Cleanup task and lock tracking
+        tasks.pop(assessment_id, None)
+        assessment_locks.pop(assessment_id, None)
 
 
 # ============================================================================
@@ -823,8 +850,11 @@ async def create_assessment(request: AssessmentRequest):
         "result": None,
     }
 
-    # Start assessment in background using asyncio.create_task for proper async
-    asyncio.create_task(run_assessment(assessment_id, request.repo_urls))
+    # Create per-assessment lock and start background task (tracked)
+    assessment_locks[assessment_id] = asyncio.Lock()
+    task = asyncio.create_task(run_assessment(
+        assessment_id, request.repo_urls))
+    tasks[assessment_id] = task
 
     return {"assessment_id": assessment_id, "message": "Assessment started"}
 
@@ -914,7 +944,20 @@ async def stop_assessment(assessment_id: str):
             add_log(
                 assessment_id, "⏳ Stop requested - stopping after current operation...", "warning")
 
-        # Set to stopped (the background task will check this)
+        # Attempt to cancel the background task if tracked
+        task = tasks.get(assessment_id)
+        if task and not task.done():
+            task.cancel()
+            add_log(
+                assessment_id, "⏳ Stop requested - cancelling background task...", "warning")
+
+        # Also attempt to kill any ongoing git clone subprocesses registered by data_pipeline
+        try:
+            api.data_pipeline.kill_clone_processes(assessment_id)
+        except Exception:
+            pass
+
+        # Set to stopped (the background task may still perform cleanup)
         data["status"] = "stopped"
         add_log(assessment_id, "⛔ Assessment stopped by user", "warning")
 
@@ -936,6 +979,14 @@ async def delete_assessment(assessment_id: str):
     if assessment_id not in assessments:
         raise HTTPException(status_code=404, detail="Assessment not found")
 
+    # Cancel and cleanup any running task and lock
+    task = tasks.pop(assessment_id, None)
+    if task and not task.done():
+        try:
+            task.cancel()
+        except Exception:
+            pass
+    assessment_locks.pop(assessment_id, None)
     del assessments[assessment_id]
     return {"message": "Assessment deleted"}
 

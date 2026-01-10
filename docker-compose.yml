@@ -3,18 +3,16 @@
 # Full stack deployment: Streamlit UI + CLI + Redis Cache + PostgreSQL
 # ============================================================================
 
+
 services:
-  # ==========================================================================
-  # Streamlit Frontend
-  # ==========================================================================
-  streamlit:
+  api:
     build:
       context: .
       dockerfile: Dockerfile
-      target: streamlit
-    container_name: vetted-streamlit
+    container_name: vetted-api
+    working_dir: /app/fastapi_app
     ports:
-      - "8501:8501"
+      - "8000:8000"
     environment:
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
       - GOOGLE_API_KEY=${GOOGLE_API_KEY}
@@ -22,48 +20,15 @@ services:
     env_file:
       - .env
     volumes:
-      - ./logs:/app/logs
-      - ./exports:/app/exports
+      - ./logs:/app/fastapi_app/logs
+      - ./exports:/app/fastapi_app/exports
     depends_on:
+      - postgres
       - redis
     restart: unless-stopped
     networks:
       - vetted-network
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8501/_stcore/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
 
-  # ==========================================================================
-  # CLI Worker (for batch processing)
-  # ==========================================================================
-  cli:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      target: cli
-    container_name: vetted-cli
-    environment:
-      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
-      - GOOGLE_API_KEY=${GOOGLE_API_KEY}
-      - PYTHONUNBUFFERED=1
-    env_file:
-      - .env
-    volumes:
-      - ./data:/app/data
-      - ./logs:/app/logs
-      - ./exports:/app/exports
-    networks:
-      - vetted-network
-    # CLI runs on-demand, not continuously
-    profiles:
-      - cli
-
-  # ==========================================================================
-  # Redis Cache (for embeddings & session)
-  # ==========================================================================
   redis:
     image: redis:7-alpine
     container_name: vetted-redis
@@ -81,21 +46,18 @@ services:
       timeout: 5s
       retries: 3
 
-  # ==========================================================================
-  # PostgreSQL Database (for assessment storage)
-  # ==========================================================================
   postgres:
     image: postgres:15-alpine
     container_name: vetted-postgres
     ports:
       - "5432:5432"
     environment:
-      - POSTGRES_USER=${POSTGRES_USER:-vetted}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-vetted_secret}
-      - POSTGRES_DB=${POSTGRES_DB:-vetted_db}
+      - POSTGRES_USER=vetted
+      - POSTGRES_PASSWORD=vetted_secret
+      - POSTGRES_DB=vetted
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ./api/migrations:/docker-entrypoint-initdb.d
+      - ./fastapi_app/api/migrations:/docker-entrypoint-initdb.d
     restart: unless-stopped
     networks:
       - vetted-network
@@ -104,33 +66,6 @@ services:
       interval: 10s
       timeout: 5s
       retries: 3
-
-  # ==========================================================================
-  # FastAPI Backend (future - uncomment when ready)
-  # ==========================================================================
-  # api:
-  #   build:
-  #     context: .
-  #     dockerfile: Dockerfile
-  #     target: api
-  #   container_name: vetted-api
-  #   ports:
-  #     - "8000:8000"
-  #   environment:
-  #     - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
-  #     - GOOGLE_API_KEY=${GOOGLE_API_KEY}
-  #     - DATABASE_URL=postgresql://${POSTGRES_USER:-vetted}:${POSTGRES_PASSWORD:-
-  #     - REDIS_URL=redis://redis:6379
-  #   env_file:
-  #     - .env
-  #   volumes:
-  #     - ./logs:/app/logs
-  #   depends_on:
-  #     - postgres
-  #     - redis
-  #   restart: unless-stopped
-  #   networks:
-  #     - vetted-network
 
 # ============================================================================
 # Volumes

@@ -14,6 +14,7 @@ from api.ollama_patch import OllamaDocumentProcessor
 from urllib.parse import urlparse, urlunparse, quote
 import requests
 from requests.exceptions import RequestException
+import signal
 
 from api.tools.embedder import get_embedder
 
@@ -32,6 +33,35 @@ except ImportError as e:
 
 # Maximum token limit for OpenAI embedding models
 MAX_EMBEDDING_TOKENS = 8192
+
+# Track clone subprocess PIDs per assessment so they can be terminated on cancel
+clone_processes = {}
+
+
+def register_clone_pid(assessment_id: str, pid: int):
+    if not assessment_id:
+        return
+    clone_processes.setdefault(assessment_id, []).append(pid)
+
+
+def clear_clone_pids(assessment_id: str):
+    try:
+        clone_processes.pop(assessment_id, None)
+    except Exception:
+        pass
+
+
+def kill_clone_processes(assessment_id: str):
+    pids = clone_processes.get(assessment_id) or []
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except Exception:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except Exception:
+                pass
+    clear_clone_pids(assessment_id)
 
 
 def count_tokens(text: str, embedder_type: str = None, is_ollama_embedder: bool = None) -> int:
@@ -77,7 +107,7 @@ def count_tokens(text: str, embedder_type: str = None, is_ollama_embedder: bool 
         return len(text) // 4
 
 
-def download_repo(repo_url: str, local_path: str, repo_type: str = None, access_token: str = None) -> str:
+def download_repo(repo_url: str, local_path: str, repo_type: str = None, access_token: str = None, assessment_id: str = None) -> str:
     """
     Downloads a Git repository (GitHub, GitLab, or Bitbucket) to a specified local path.
 
@@ -133,18 +163,44 @@ def download_repo(repo_url: str, local_path: str, repo_type: str = None, access_
 
             logger.info("Using access token for authentication")
 
-        # Clone the repository
+        # Clone the repository using Popen so we can capture the PID and allow external termination
         logger.info(f"Cloning repository from {repo_url} to {local_path}")
-        # We use repo_url in the log to avoid exposing the token in logs
-        result = subprocess.run(
+        process = subprocess.Popen(
             ["git", "clone", "--depth=1", "--single-branch", clone_url, local_path],
-            check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
 
+        # Register pid for potential cancellation
+        try:
+            register_clone_pid(assessment_id, process.pid)
+        except Exception:
+            pass
+
+        stdout, stderr = process.communicate()
+
+        # Clear registered pid after completion
+        try:
+            if assessment_id:
+                # remove this pid from tracking
+                pids = clone_processes.get(assessment_id, [])
+                if process.pid in pids:
+                    pids.remove(process.pid)
+        except Exception:
+            pass
+
+        if process.returncode != 0:
+            error_msg = stderr.decode(
+                'utf-8') if isinstance(stderr, bytes) else str(stderr)
+            # Sanitize error message to remove any tokens
+            if access_token:
+                error_msg = error_msg.replace(access_token, "***TOKEN***")
+                encoded_token = quote(access_token, safe='')
+                error_msg = error_msg.replace(encoded_token, "***TOKEN***")
+            raise ValueError(f"Error during cloning: {error_msg}")
+
         logger.info("Repository cloned successfully")
-        return result.stdout.decode("utf-8")
+        return stdout.decode("utf-8")
 
     except subprocess.CalledProcessError as e:
         error_msg = e.stderr.decode('utf-8')
@@ -850,7 +906,7 @@ class DatabaseManager:
                          excluded_dirs: List[str] = None, excluded_files: List[str] = None,
                          included_dirs: List[str] = None, included_files: List[str] = None,
                          candidate_id: str = None, project_id: str = None,
-                         store_to_qdrant: bool = True) -> List[Document]:
+                         store_to_qdrant: bool = True, assessment_id: str = None) -> List[Document]:
         """
         Create a new database from the repository.
 
@@ -878,7 +934,8 @@ class DatabaseManager:
             embedder_type = 'ollama' if is_ollama_embedder else None
 
         self.reset_database()
-        self._create_repo(repo_url_or_path, repo_type, access_token)
+        self._create_repo(repo_url_or_path, repo_type,
+                          access_token, assessment_id=assessment_id)
 
         # Prepare database and store to Qdrant during embedding (not after)
         documents = self.prepare_db_index(
@@ -916,9 +973,11 @@ class DatabaseManager:
             repo_name = url_parts[-1].replace(".git", "")
         return repo_name
 
-    def _create_repo(self, repo_url_or_path: str, repo_type: str = None, access_token: str = None) -> None:
-        """
-        Download and prepare all paths.
+    def _create_repo(self, repo_url_or_path: str, repo_type: str = None, access_token: str = None, assessment_id: str = None) -> None:
+        """Download and prepare all paths.
+
+        Accepts optional `assessment_id` to register clone PIDs for cancellation.
+
         Paths:
         ~/.adalflow/repos/{owner}_{repo_name} (for url, local path will be the same)
         ~/.adalflow/databases/{owner}_{repo_name}.pkl
@@ -927,10 +986,18 @@ class DatabaseManager:
             repo_type(str): Type of repository
             repo_url_or_path (str): The URL or local path of the repository
             access_token (str, optional): Access token for private repositories
+            assessment_id (str, optional): Assessment identifier for PID tracking
         """
         logger.info(f"Preparing repo storage for {repo_url_or_path}...")
 
         try:
+            # store assessment_id on instance for downstream use
+            if assessment_id:
+                try:
+                    self.assessment_id = assessment_id
+                except Exception:
+                    pass
+
             # Strip whitespace to handle URLs with leading/trailing spaces
             repo_url_or_path = repo_url_or_path.strip()
 
@@ -950,7 +1017,7 @@ class DatabaseManager:
                 if not (os.path.exists(save_repo_dir) and os.listdir(save_repo_dir)):
                     # Only download if the repository doesn't exist or is empty
                     download_repo(repo_url_or_path, save_repo_dir,
-                                  repo_type, access_token)
+                                  repo_type, access_token, assessment_id=assessment_id)
                 else:
                     logger.info(
                         f"Repository already exists at {save_repo_dir}. Using existing repository.")
