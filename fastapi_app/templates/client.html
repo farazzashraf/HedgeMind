@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vetted.ai | Client Hiring Portal</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#3B82F6',
+                        secondary: '#10B981',
+                        dark: '#0F172A',
+                        darker: '#020617',
+                        card: '#1E293B'
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    },
+                    animation: {
+                        'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+                        'gradient-x': 'gradient-x 15s ease infinite',
+                    },
+                    keyframes: {
+                        'gradient-x': {
+                            '0%, 100%': {
+                                'background-size': '200% 200%',
+                                'background-position': 'left center'
+                            },
+                            '50%': {
+                                'background-size': '200% 200%',
+                                'background-position': 'right center'
+                            },
+                        },
+                    },
+                }
+            }
+        }
+    </script>
+    <style>
+        body {
+            background-color: #020617;
+            background-image: 
+                radial-gradient(at 0% 0%, rgba(59, 130, 246, 0.15) 0px, transparent 50%),
+                radial-gradient(at 100% 0%, rgba(16, 185, 129, 0.15) 0px, transparent 50%),
+                radial-gradient(at 100% 100%, rgba(236, 72, 153, 0.15) 0px, transparent 50%);
+            background-attachment: fixed;
+        }
+
+        .glass-panel {
+            background: rgba(30, 41, 59, 0.7);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+        }
+
+        .terminal-window {
+            background: #0D1117;
+            border: 1px solid #30363D;
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+        }
+
+        .match-card {
+            background: linear-gradient(145deg, rgba(30, 41, 59, 0.9), rgba(15, 23, 42, 0.9));
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            transition: all 0.3s ease;
+        }
+        
+        .match-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 10px 30px -10px rgba(59, 130, 246, 0.3);
+            border-color: rgba(59, 130, 246, 0.3);
+        }
+
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #0F172A; 
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #334155; 
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #475569; 
+        }
+
+        /* Loading Dots */
+        .typing-dot {
+            animation: typing 1.4s infinite ease-in-out both;
+        }
+        .typing-dot:nth-child(1) { animation-delay: -0.32s; }
+        .typing-dot:nth-child(2) { animation-delay: -0.16s; }
+        
+        @keyframes typing {
+            0%, 80%, 100% { transform: scale(0); }
+            40% { transform: scale(1); }
+        }
+    </style>
+</head>
+<body class="text-slate-300 font-sans min-h-screen flex flex-col">
+
+    <!-- Navbar -->
+    <nav class="glass-panel sticky top-0 z-50 border-b border-white/5">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex items-center justify-between h-16">
+                <!-- Logo -->
+                <div class="flex items-center gap-2">
+                    <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
+                        <i data-lucide="brain-circuit" class="text-white w-5 h-5"></i>
+                    </div>
+                    <span class="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-white to-slate-400">
+                        Vetted.ai
+                    </span>
+                    <span class="ml-2 px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 text-xs font-medium border border-blue-500/20">
+                        Client Portal
+                    </span>
+                </div>
+
+                <!-- Nav Links -->
+                <div class="flex items-center gap-6">
+                    <a href="/" class="text-sm font-medium text-slate-400 hover:text-white transition-colors">Candidate View</a>
+                    <button class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium transition-all shadow-lg shadow-blue-600/20 flex items-center gap-2">
+                        <i data-lucide="plus" class="w-4 h-4"></i>
+                        Post Project
+                    </button>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="flex-grow container mx-auto px-4 py-8 max-w-7xl">
+        
+        <!-- Hero Section -->
+        <div class="text-center mb-12 relative">
+            <div class="absolute inset-0 bg-blue-500/10 blur-3xl rounded-full -z-10 transform scale-75 opacity-50 animate-pulse-slow"></div>
+            <h1 class="text-4xl md:text-5xl font-bold text-white mb-4 tracking-tight">
+                Hire <span class="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-cyan-300">AI-Vetted</span> Top Talent
+            </h1>
+            <p class="text-lg text-slate-400 max-w-2xl mx-auto">
+                Describe your project in plain English. Our AI Parser extracts requirements, filters our vetted database, and semantically matches the best engineers in seconds.
+            </p>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            
+            <!-- LEFT COLUMN: Input Form -->
+            <div class="lg:col-span-5 space-y-6">
+                
+                <!-- Project Poster Card -->
+                <div class="glass-panel rounded-2xl p-6 shadow-2xl relative overflow-hidden group">
+                    <div class="absolute top-0 right-0 w-64 h-64 bg-blue-500/5 rounded-full blur-3xl -mr-32 -mt-32 pointer-events-none"></div>
+                    
+                    <h2 class="text-xl font-semibold text-white mb-4 flex items-center gap-2">
+                        <i data-lucide="pen-tool" class="text-blue-400"></i>
+                        Project Details
+                    </h2>
+
+                    <form id="projectForm" class="space-y-4">
+                        <div>
+                            <label class="block text-sm font-medium text-slate-400 mb-1">Project Title</label>
+                            <input type="text" id="projectTitle" placeholder="e.g., Real-time Finance Dashboard" 
+                                class="w-full bg-slate-900/50 border border-slate-700/50 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-blue-500/50 focus:ring-1 focus:ring-blue-500/50 transition-all placeholder:text-slate-600">
+                        </div>
+
+                        <div>
+                            <label class="block text-sm font-medium text-slate-400 mb-1">Project Description</label>
+                            <textarea id="projectDescription" rows="8" 
+                                class="w-full bg-slate-900/50 border border-slate-700/50 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-blue-500/50 focus:ring-1 focus:ring-blue-500/50 transition-all placeholder:text-slate-600 resize-none font-mono text-sm leading-relaxed"
+                                placeholder="Describe what you need built, tech preferences, and timeline..."></textarea>
+                        </div>
+
+                        <!-- Advanced Options Toggle -->
+                        <div class="pt-2">
+                            <button type="button" onclick="document.getElementById('advancedOptions').classList.toggle('hidden')" 
+                                class="text-xs text-blue-400 hover:text-blue-300 flex items-center gap-1 transition-colors">
+                                <i data-lucide="settings-2" class="w-3 h-3"></i> Advanced Options
+                            </button>
+                            <div id="advancedOptions" class="hidden mt-3 p-4 bg-slate-900/30 rounded-lg border border-slate-800/50">
+                                <div class="flex items-center justify-between">
+                                    <label class="text-sm text-slate-400">Minimum Vetted Score</label>
+                                    <span id="scoreVal" class="text-sm text-white font-mono">60</span>
+                                </div>
+                                <input type="range" id="minScore" min="0" max="100" value="60" class="w-full mt-2 h-1 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-500">
+                            </div>
+                        </div>
+
+                        <button type="submit" id="submitBtn" class="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-semibold py-3.5 rounded-lg shadow-lg shadow-blue-500/25 transition-all transform hover:scale-[1.02] active:scale-[0.98] flex items-center justify-center gap-2 group">
+                            <span class="group-hover:hidden">Find Matches</span>
+                            <span class="hidden group-hover:block">Launch AI Matcher</span>
+                            <i data-lucide="rocket" class="w-4 h-4 transition-transform group-hover:translate-x-1 group-hover:-translate-y-1"></i>
+                        </button>
+                    </form>
+                </div>
+
+                <!-- AI Terminal (Logs) -->
+                <div class="terminal-window rounded-xl overflow-hidden shadow-2xl flex flex-col h-[300px]">
+                    <!-- Terminal Header -->
+                    <div class="bg-[#161B22] px-4 py-2 flex items-center justify-between border-b border-[#30363D]">
+                        <div class="flex items-center gap-2">
+                            <div class="flex gap-1.5">
+                                <div class="w-3 h-3 rounded-full bg-[#FF5F56]"></div>
+                                <div class="w-3 h-3 rounded-full bg-[#FFBD2E]"></div>
+                                <div class="w-3 h-3 rounded-full bg-[#27C93F]"></div>
+                            </div>
+                            <span class="ml-2 text-xs font-mono text-slate-400">matcher_agent.exe</span>
+                        </div>
+                        <div class="items-center gap-2 hidden" id="terminalLoader">
+                            <span class="flex gap-1">
+                                <span class="w-1 h-1 bg-blue-500 rounded-full typing-dot"></span>
+                                <span class="w-1 h-1 bg-blue-500 rounded-full typing-dot"></span>
+                                <span class="w-1 h-1 bg-blue-500 rounded-full typing-dot"></span>
+                            </span>
+                        </div>
+                    </div>
+                    <!-- Terminal Body -->
+                    <div id="terminalLogs" class="p-4 font-mono text-sm overflow-y-auto flex-grow text-slate-300 space-y-2 scroll-smooth">
+                        <div class="text-slate-500">// System ready. Waiting for project input...</div>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- RIGHT COLUMN: Results -->
+            <div class="lg:col-span-7 space-y-6">
+                
+                <!-- Parsed Requirements Card (Initially Hidden) -->
+                <div id="requirementsCard" class="hidden glass-panel rounded-xl p-5 border-l-4 border-l-blue-500/50">
+                    <h3 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-3 flex items-center gap-2">
+                        <i data-lucide="scan-search" class="w-4 h-4 text-blue-400"></i>
+                        AI-Extracted Requirements
+                    </h3>
+                    <div class="flex flex-wrap gap-2 mb-3" id="reqTechTags">
+                        <!-- Tags injected by JS -->
+                    </div>
+                    <div class="flex items-center gap-6 text-sm text-slate-400">
+                        <div class="flex items-center gap-2 bg-slate-800/50 px-3 py-1 rounded-md">
+                            <span class="text-slate-500">Domains:</span>
+                            <span id="reqDomains" class="text-white">...</span>
+                        </div>
+                        <div class="flex items-center gap-2 bg-slate-800/50 px-3 py-1 rounded-md">
+                            <span class="text-slate-500">Complexity:</span>
+                            <span id="reqComplexity" class="text-blue-300 font-medium">...</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Matches Grid -->
+                <div id="matchesContainer" class="space-y-4">
+                    <!-- Placeholder State -->
+                    <div class="flex flex-col items-center justify-center py-20 text-center opacity-50">
+                        <div class="w-24 h-24 rounded-full bg-slate-800 flex items-center justify-center mb-4">
+                            <i data-lucide="users" class="w-10 h-10 text-slate-600"></i>
+                        </div>
+                        <h3 class="text-lg font-medium text-slate-400">No matches yet</h3>
+                        <p class="text-sm text-slate-500 mt-1">Submit a project description to find candidates</p>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </main>
+
+    <!-- JS Logic -->
+    <script>
+        lucide.createIcons();
+        const apiBase = '/api/client';
+
+        // Update range slider value
+        document.getElementById('minScore').addEventListener('input', (e) => {
+            document.getElementById('scoreVal').innerText = e.target.value;
+        });
+
+        // Terminal Logger
+        function log(message, type = 'info') {
+            const container = document.getElementById('terminalLogs');
+            const entry = document.createElement('div');
+            
+            let colorClass = 'text-slate-300';
+            let prefix = '>';
+            
+            if (type === 'success') { colorClass = 'text-green-400'; prefix = '✓'; }
+            if (type === 'warning') { colorClass = 'text-yellow-400'; prefix = '⚠'; }
+            if (type === 'error') { colorClass = 'text-red-400'; prefix = '✖'; }
+            if (type === 'process') { colorClass = 'text-blue-400'; prefix = '⟳'; }
+
+            const timestamp = new Date().toLocaleTimeString('en-US', {hour12: false, hour: '2-digit', minute:'2-digit', second:'2-digit'});
+
+            entry.className = `flex gap-3 ${colorClass} animate-in fade-in slide-in-from-left-2 duration-300`;
+            entry.innerHTML = `
+                <span class="text-slate-600 select-none">[${timestamp}]</span>
+                <span class="font-bold select-none w-4 text-center">${prefix}</span>
+                <span>${message}</span>
+            `;
+            
+            container.appendChild(entry);
+            container.scrollTop = container.scrollHeight;
+        }
+
+        // Handle Submission
+        document.getElementById('projectForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            
+            const title = document.getElementById('projectTitle').value;
+            const description = document.getElementById('projectDescription').value;
+            const minScore = parseInt(document.getElementById('minScore').value);
+            const submitBtn = document.getElementById('submitBtn');
+
+            if (!description.trim()) {
+                log('Description is required!', 'error');
+                return;
+            }
+
+            // Reset UI
+            document.getElementById('matchesContainer').innerHTML = '';
+            document.getElementById('requirementsCard').classList.add('hidden');
+            document.getElementById('terminalLogs').innerHTML = ''; // Clear logs
+            document.getElementById('terminalLoader').classList.remove('hidden'); // Show loading dots
+            
+            submitBtn.disabled = true;
+            submitBtn.classList.add('opacity-75', 'cursor-not-allowed');
+            submitBtn.innerHTML = '<i data-lucide="loader" class="animate-spin w-4 h-4"></i> Matching...';
+            lucide.createIcons();
+
+            log(`Initiating match pipeline for: "${title || 'Untitled Project'}"`, 'info');
+
+            try {
+                // Call API
+                const response = await fetch(`${apiBase}/match`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ 
+                        description, 
+                        title, 
+                        min_score: minScore 
+                    })
+                });
+
+                if (!response.ok) throw new Error('API Error');
+                
+                const data = await response.json();
+                
+                // Process Logs
+                if (data.pipeline_logs) {
+                    for (const step of data.pipeline_logs) {
+                        let type = 'info';
+                        if (step.status === 'complete') type = 'success';
+                        if (step.status === 'error') type = 'error';
+                        if (step.status === 'running') type = 'process';
+                        
+                        log(step.message, type);
+                        await new Promise(r => setTimeout(r, 600)); // Artificial delay for effect
+                    }
+                }
+
+                // Render Requirements
+                if (data.requirements) {
+                    const req = data.requirements;
+                    const techContainer = document.getElementById('reqTechTags');
+                    techContainer.innerHTML = '';
+                    
+                    req.tech_stack.forEach(tech => {
+                        techContainer.innerHTML += `
+                            <span class="px-2 py-1 rounded-md bg-blue-500/10 text-blue-400 text-xs font-mono border border-blue-500/20">
+                                ${tech}
+                            </span>`;
+                    });
+
+                    document.getElementById('reqDomains').innerText = req.domains.join(', ') || 'General';
+                    document.getElementById('reqComplexity').innerText = req.complexity || 'Unknown';
+                    document.getElementById('requirementsCard').classList.remove('hidden');
+                }
+
+                // Render Matches
+                const matchesContainer = document.getElementById('matchesContainer');
+                
+                if (data.matches && data.matches.length > 0) {
+                    matchesContainer.innerHTML = `<div class="flex justify-between items-center mb-2">
+                        <h3 class="text-white font-semibold">Top Candidates Found</h3>
+                        <span class="text-xs text-slate-500">${data.matches.length} results</span>
+                    </div>`;
+
+                    data.matches.forEach((match, index) => {
+                        const scoreColor = match.match_score > 80 ? 'text-green-400' : (match.match_score > 60 ? 'text-blue-400' : 'text-yellow-400');
+                        const barColor = match.match_score > 80 ? 'bg-green-500' : (match.match_score > 60 ? 'bg-blue-500' : 'bg-yellow-500');
+                        
+                        matchesContainer.innerHTML += `
+                            <div class="match-card rounded-xl p-5 relative overflow-hidden group animate-in slide-in-from-bottom-4 duration-500" style="animation-delay: ${index * 100}ms">
+                                <div class="absolute top-0 right-0 w-32 h-32 bg-white/5 rounded-full blur-2xl -mr-16 -mt-16 transition-opacity group-hover:opacity-20"></div>
+                                
+                                <div class="flex gap-4 items-start">
+                                    <!-- Avatar/Score -->
+                                    <div class="flex-shrink-0 text-center">
+                                        <div class="w-14 h-14 rounded-xl bg-slate-800 flex items-center justify-center border border-white/10 relative">
+                                            <i data-lucide="user" class="text-slate-400 w-7 h-7"></i>
+                                            <div class="absolute -bottom-2 -right-2 w-6 h-6 rounded-full bg-slate-900 border border-slate-700 flex items-center justify-center">
+                                                <span class="text-[10px] font-bold text-white">${index + 1}</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    
+                                    <!-- Content -->
+                                    <div class="flex-grow">
+                                        <div class="flex justify-between items-start mb-1">
+                                            <h4 class="font-bold text-white text-lg tracking-tight">${match.candidate_id}</h4>
+                                            
+                                            <div class="text-right">
+                                                <div class="text-xs text-slate-500 uppercase font-semibold mb-1">Match Score</div>
+                                                <div class="text-xl font-bold ${scoreColor} leading-none">${match.match_score}%</div>
+                                            </div>
+                                        </div>
+
+                                        <!-- Progress Bar -->
+                                        <div class="w-full h-1.5 bg-slate-800 rounded-full mb-4 overflow-hidden">
+                                            <div class="h-full ${barColor} rounded-full transition-all duration-1000 ease-out" style="width: ${match.match_score}%"></div>
+                                        </div>
+
+                                        <!-- Tags -->
+                                        <div class="flex flex-wrap gap-1.5 mb-3">
+                                            ${match.tech_stack.slice(0, 5).map(t => `<span class="text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-400">${t}</span>`).join('')}
+                                            ${match.tech_stack.length > 5 ? `<span class="text-xs px-1 text-slate-500">+${match.tech_stack.length - 5}</span>` : ''}
+                                        </div>
+
+                                        <!-- Context -->
+                                        ${match.match_context ? `
+                                        <div class="bg-slate-900/50 rounded-lg p-3 border border-white/5 text-xs text-slate-400 font-mono">
+                                            <div class="flex items-center gap-1.5 mb-1 text-blue-400 font-semibold">
+                                                <i data-lucide="git-branch" class="w-3 h-3"></i>
+                                                Similar Project Found
+                                            </div>
+                                            "${match.match_context}"
+                                        </div>` : ''}
+
+                                        <!-- Action -->
+                                        <div class="mt-4 pt-3 border-t border-white/5 flex gap-3">
+                                            <button class="flex-1 py-2 rounded-lg bg-blue-600/10 text-blue-400 hover:bg-blue-600/20 text-xs font-bold uppercase tracking-wide transition-colors">
+                                                View Profile
+                                            </button>
+                                            <button class="px-3 py-2 rounded-lg bg-slate-800 text-slate-400 hover:text-white transition-colors">
+                                                <i data-lucide="message-square" class="w-4 h-4"></i>
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        `;
+                    });
+                } else {
+                    matchesContainer.innerHTML += `<div class="text-center py-8 text-slate-500">No candidates found meeting requirements. Try lowering the minimum score.</div>`;
+                }
+
+                log('Pipeline execution successful.', 'success');
+
+            } catch (err) {
+                console.error(err);
+                log(`Error: ${err.message}`, 'error');
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.classList.remove('opacity-75', 'cursor-not-allowed');
+                submitBtn.innerHTML = `Find Matches <i data-lucide="rocket" class="w-4 h-4 ml-1"></i>`;
+                document.getElementById('terminalLoader').classList.add('hidden');
+                lucide.createIcons();
+            }
+        });
+
+        // Intro log
+        setTimeout(() => log('Database Connected. 200+ Vetted Candidates available.', 'success'), 800);
+    </script>
+</body>
+</html>

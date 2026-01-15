@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, StateGraph
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 # Local imports
 from adalflow.core.types import Document
@@ -83,7 +83,7 @@ def qdrant_retrieve(
 ) -> List[Dict[str, Any]]:
     """Retrieve relevant documents from Qdrant using semantic similarity.
 
-    Uses Qdrant's built-in cosine similarity search for efficient retrieval.
+    Uses Qant's built-in cosine similarity search for efficient retrieval.
 
     Args:
         query: Query string to search for

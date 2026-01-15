@@ -13,7 +13,9 @@ from langgraph_agents import (
 from adalflow.core.types import Document
 import api.data_pipeline
 from api.data_pipeline import count_tokens, MAX_EMBEDDING_TOKENS, DatabaseManager
+# import api.routes as routes
 from api.config import configs
+from client_routes import router as client_router
 from pydantic import BaseModel, Field
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
@@ -40,6 +42,8 @@ import glob
 import asyncio
 import sys
 from pathlib import Path
+import importlib.util
+from fastapi import Body
 parent_dir = Path(__file__).parent.parent
 sys.path.insert(0, str(parent_dir))
 
@@ -48,7 +52,6 @@ sys.path.insert(0, str(parent_dir))
 # Third-party imports
 
 # Local imports - these need parent directory in path
-
 # --- CONFIGURATION ---
 load_dotenv()
 
@@ -330,6 +333,12 @@ class AssessmentStatus(BaseModel):
     errors: List[str]
 
 
+class JobRequest(BaseModel):
+    job_text: str = Field(..., description="Free-text job posting")
+    sql_constraints: Optional[Dict[str, Any]] = Field(None, description="Structured SQL-like constraints (min_score, tech_filter, etc.)")
+
+
+
 # ============================================================================
 # IN-MEMORY STORAGE
 # ============================================================================
@@ -369,6 +378,8 @@ app = FastAPI(
     version="2.0.0",
     lifespan=lifespan,
 )
+
+app.include_router(client_router)
 
 # Mount static files
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -519,8 +530,8 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
             os.environ["GOOGLE_API_KEY"] = os.environ.get(
                 "GOOGLE_API_KEY", "dummy")
 
-            # Generate project_id for this repo
-            project_id = f"project_{idx}"
+            # Generate a unique numeric project_id for this repo (timestamp + index)
+            project_id = f"project_{int(time.time() * 1000)}_{idx}"
 
             # Run blocking ingestion in a thread to avoid blocking the event loop
             # prepare_database signature: (repo_url_or_path, repo_type, access_token, embedder_type, is_ollama_embedder,
@@ -555,9 +566,9 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
                 "Ingestion",
             )
 
-            # Initialize project state
+            # Initialize project state using the unique project_id
             project_state = ProjectAnalysisState(
-                project_id=f"project_{idx}", repo_url=repo_url, docs=docs
+                project_id=project_id, repo_url=repo_url, docs=docs
             )
 
             # Agent phases
@@ -913,6 +924,47 @@ async def get_assessment_result(assessment_id: str):
     }
 
 
+@app.post("/api/match_project")
+async def api_match_project(body: dict = Body(...)):
+    """Match a posted project to vetted candidates using the LangGraph agent."""
+    project_name = body.get("project_name", "")
+    description = body.get("project_description", "")
+    requirements = body.get("project_requirements", "")
+    skills = [s.strip() for s in requirements.splitlines() if s.strip()] or None
+
+    job_text = f"{project_name}\n\n{description}\n\nRequirements:\n{requirements}"
+
+    min_vetted = int(body.get("min_vetted_score", 50))
+    top_k = int(body.get("top_k", 10))
+    qdrant_per_candidate = int(body.get("qdrant_per_candidate", 10))
+
+    result = match_project(
+        job_text=job_text,
+        required_skills=skills,
+        min_vetted_score=min_vetted,
+        top_k=top_k,
+        qdrant_per_candidate=qdrant_per_candidate,
+    )
+
+    return JSONResponse(content=result)
+
+
+@app.post("/api/jobs/shortlist")
+async def api_jobs_shortlist(body: dict = Body(...)):
+    """Compatibility endpoint: forward legacy /api/jobs/shortlist to match_project."""
+    # Accept common legacy keys used by older clients
+    payload = {
+        "project_name": body.get("project_name") or body.get("title") or body.get("job_title", ""),
+        "project_description": body.get("project_description") or body.get("description") or body.get("job_text", ""),
+        "project_requirements": body.get("project_requirements") or body.get("requirements") or body.get("tech_filter", ""),
+        "min_vetted_score": body.get("min_vetted_score") or (body.get("sql_constraints") or {}).get("min_score", 50),
+        "top_k": body.get("top_k", 10),
+        "qdrant_per_candidate": body.get("qdrant_per_candidate", 10),
+    }
+
+    return await api_match_project(payload)
+
+
 @app.get("/api/assessments/{assessment_id}/logs")
 async def get_assessment_logs(assessment_id: str):
     """Get all assessment logs."""
@@ -1007,7 +1059,6 @@ async def list_assessments():
         ]
     }
 
-
 # ============================================================================
 # WEBSOCKET
 # ============================================================================
@@ -1046,6 +1097,11 @@ async def websocket_endpoint(websocket: WebSocket, assessment_id: str):
     except WebSocketDisconnect:
         if assessment_id in websocket_connections:
             websocket_connections[assessment_id].remove(websocket)
+            
+@app.get("/client", response_class=HTMLResponse)
+async def client(request: Request):
+    """Serve the main web interface."""
+    return templates.TemplateResponse("client.html", {"request": request})
 
 
 # ============================================================================

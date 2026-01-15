@@ -224,6 +224,9 @@ def get_embedder_type():
     elif is_google_embedder():
         return 'google'
     else:
+        # Robust fallback: If OpenAI key is missing but Google key exists, default to Google
+        if not os.environ.get('OPENAI_API_KEY') and os.environ.get('GOOGLE_API_KEY'):
+            return 'google'
         return 'openai'
 
 # Load repository and file filters configuration
