@@ -50,12 +50,29 @@ if missing_vars:
     logger.warning(f"Missing environment variables: {', '.join(missing_vars)}")
     logger.warning("Some functionality may not work correctly without these variables.")
 
-# Configure Google Generative AI
-import google.generativeai as genai
+# Configure Google GenAI (prefer `google.genai`, fallback to legacy `google.generativeai`)
+try:
+    from google import genai
+    genai_package = 'google.genai'
+except Exception:
+    try:
+        import google.generativeai as genai
+        genai_package = 'google.generativeai'
+    except Exception:
+        genai = None
+        genai_package = None
+
 from api.config import GOOGLE_API_KEY
 
-if GOOGLE_API_KEY:
-    genai.configure(api_key=GOOGLE_API_KEY)
+if genai is not None and GOOGLE_API_KEY:
+    try:
+        # Both genai and generativeai expose configure
+        genai.configure(api_key=GOOGLE_API_KEY)
+        logger.info(f"Configured Google AI client using {genai_package}")
+    except Exception as e:
+        logger.warning(f"Failed to configure {genai_package}: {e}")
+elif genai is None:
+    logger.warning("Google GenAI package not installed (google.genai or google.generativeai). Some features may not work.")
 else:
     logger.warning("GOOGLE_API_KEY not configured")
 

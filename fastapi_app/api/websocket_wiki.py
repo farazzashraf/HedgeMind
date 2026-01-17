@@ -3,7 +3,13 @@ import os
 from typing import List, Optional, Dict, Any
 from urllib.parse import unquote
 
-import google.generativeai as genai
+try:
+    from google import genai
+except Exception:
+    try:
+        import google.generativeai as genai
+    except Exception:
+        genai = None
 from adalflow.components.model_client.ollama_client import OllamaClient
 from adalflow.core.types import ModelType
 from fastapi import WebSocket, WebSocketDisconnect, HTTPException

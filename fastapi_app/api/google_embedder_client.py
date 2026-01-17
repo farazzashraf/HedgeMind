@@ -9,10 +9,15 @@ from adalflow.core.model_client import ModelClient
 from adalflow.core.types import ModelType, EmbedderOutput
 
 try:
-    import google.generativeai as genai
-    from google.generativeai.types.text_types import EmbeddingDict, BatchEmbeddingDict
-except ImportError:
-    raise ImportError("google-generativeai is required. Install it with 'pip install google-generativeai'")
+    # Prefer the new package name
+    from google import genai
+    from google import EmbeddingDict, BatchEmbeddingDict
+except Exception:
+    try:
+        import google.generativeai as genai
+        from google.generativeai.types.text_types import EmbeddingDict, BatchEmbeddingDict
+    except Exception:
+        raise ImportError("google.genai or google.generativeai is required. Install with 'pip install google-genai' or the older 'google-generativeai'")
 
 log = logging.getLogger(__name__)
 

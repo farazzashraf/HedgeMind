@@ -2,31 +2,70 @@
 
 ## Overview
 
-The Vetted.ai matching system uses a **2-Stage AI Pipeline** to match Client Projects with Vetted Candidates. It moves beyond simple keyword matching by combining **Autonomous SQL Agents** (Logic/Filtering) with **Vector Search** (Semantic/Contextual Understanding).
+The Vetted.ai matching system uses a **4-Stage AI Pipeline** to match Client Projects with Vetted Candidates. It combines **Autonomous SQL Agents**, **Vector Search**, and a **Multi-Agent Reasoning Debate** to ensure the highest quality matches.
 
 ---
 
-## 🏗️ The 2-Stage Pipeline
+## 🏗️ The 4-Stage Pipeline
 
 ### Stage 1: The Recruiter (Custom SQL Agent)
+**Goal**: Identify a pool of qualified candidates based on hard skill filters.
+- **Logic**: Autonomous ReAct Agent (`matching/custom_sql_agent.py`) that iteratively queries Supabase.
+- **Self-Correction**: Automatically relaxes filters if initial results are limited (Prioritizes Recall).
 
-**Goal**: Identify a "pool" of qualified candidates who meet the hard skills skills requirements.
+### Stage 2: The Researcher (Vector Search)
+**Goal**: Rank candidates based on semantic compatibility of their portfolios/evidence.
+- **Logic**: Vector Search (`matching/vector_search.py`) comparing project description against Qdrant collections.
+- **Data**: Searches across Reports, Blueprints, Evidence, and Repository Docs.
 
-- **Logic**:
-  - Autonomous ReAct Agent (`matching/custom_sql_agent.py`)
-  - Iteratively queries the `Supabase` database to find people with the right `tech_stack` and `domains`.
-  - **Self-Correction**: If it finds too few candidates, it relaxes the filters (e.g., dropping "Fintech" requirement) to prioritize **Recall**.
-- **Output**: A list of ~10-20 potential candidates + Extracted Requirements.
+### Stage 3: The Analyst (Synthesis Agent)
+**Goal**: Generate a detailed "Fit-and-Gap" analysis for each candidate.
+- **Logic**: LLM-powered synthesis (`matching/synthesis_agent.py`) that generates a `CompatibilityBrief`.
+- **Output**: Selection rationale, technical alignment, and potential challenges.
 
-### Stage 2: The Analyst (Vector Search)
+### Stage 4: The Board (Reasoning Agent)
+**Goal**: Final technical validation through multi-agent debate.
+- **Logic**: LangGraph-based debate (`matching/reasoning_agent.py`).
+- **Agents**: 
+    - **Advocate**: Argues for the candidate's strengths.
+    - **Critic**: Highlights technical risks and gaps.
+    - **Judge**: Provides the final suitability score and verdict.
 
-**Goal**: Rank the candidates by who has the most relevant actual experience.
+---
 
-- **Logic**:
-  - Vector Engine (`matching/vector_search.py`)
-  - Embeds the full project description using **Google Embeddings API**.
-  - Searches **Qdrant Vector DB** for deep semantic matches in candidate reports, blueprints, and code evidence.
-- **Output**: The single best match with a semantic similarity score.
+## 🔄 Data Flow Diagram
+
+```mermaid
+graph TD
+    %% Entry Point
+    UI["Client Hiring Portal"] -->|Post Project| API["/api/client/match (FastAPI)"]
+    
+    subgraph "Stage 1: SQL Retrieval"
+        API --> SQL_AGENT[Custom SQL Agent]
+        SQL_AGENT <-->|Iterative Search| SUPA[(Supabase DB)]
+        SQL_AGENT --> SQL_POOL[Candidate Pool]
+    end
+    
+    subgraph "Stage 2: Semantic Re-ranking"
+        SQL_POOL --> VEC_SEARCH[Vector Search]
+        VEC_SEARCH <-->|Similarity Match| QDRANT[(Qdrant DB)]
+        VEC_SEARCH --> HYBRID_POOL[Ranked Pool]
+    end
+    
+    subgraph "Stage 3 & 4: Synthesis & Reasoning"
+        HYBRID_POOL --> SYN_AGENT[Synthesis Agent]
+        SYN_AGENT -->|Fit Analysis| REASON_AGENT[Reasoning Agent]
+        subgraph "Debate Loop (LangGraph)"
+            ADV[Advocate] <-->|Debate| CRIT[Critic]
+            CRIT -->|Verdict| JUDGE[Judge]
+        end
+        REASON_AGENT -->|Final Decision| RESULT[Suitability Score]
+    end
+    
+    %% Final Output
+    RESULT -->|Ranked Matches| UI
+    EXT_LOGS[System Trace] -.->|Debug Logs| UI
+```
 
 ---
 
@@ -35,37 +74,15 @@ The Vetted.ai matching system uses a **2-Stage AI Pipeline** to match Client Pro
 ```
 fastapi_app/
 ├── api/
-│   ├── client_routes.py       # (Controller) Orchestrates the full pipeline
-│   ├── google_embedder_client.py # (Driver) Google AI Embeddings wrapper
+│   ├── client_routes.py       # Orchestrates the 4-stage pipeline
 │   └── ...
 ├── matching/
-│   ├── custom_sql_agent.py    # (Core) Autonomous Agent for Stage 1
-│   ├── vector_search.py       # (Core) Semantic Search Engine for Stage 2
-│   └── models.py              # (Data) Shared data structures (CandidateMatch)
-├── database/
-│   └── supabase_client.py     # (Tool) Database interaction layer
-├── test_pipeline_final.py     # (Verification) End-to-end test script
-└── main.py                    # (Entry) FastAPI Application
-```
-
-## 🔄 Data Flow Diagram
-
-```mermaid
-graph TD
-    User((User)) -->|POST /api/client/match| Router[api/client_routes.py]
-
-    subgraph "Stage 1: Broad Filtering"
-        Router -->|1. Project Description| SQLAgent[matching/custom_sql_agent.py]
-        SQLAgent <-->|Loop: Search & Refine| DB[(Supabase DB)]
-        SQLAgent -->|2. Candidates & Criteria| Router
-    end
-
-    subgraph "Stage 2: Deep Ranking"
-        Router -->|3. Candidates + Description| Vector[matching/vector_search.py]
-        Vector -->|Embed| Google[Google Models]
-        Vector <-->|Semantic Match| VectorDB[(Qdrant DB)]
-        Vector -->|4. Ranked Matches| Router
-    end
-
-    Router -->|5. Final Response| User
+│   ├── custom_sql_agent.py    # Stage 1: Autonomous SQL Agent
+│   ├── vector_search.py       # Stage 2: Semantic Search Engine
+│   ├── synthesis_agent.py     # Stage 3: Fit-and-Gap Analysis
+│   ├── reasoning_agent.py     # Stage 4: Multi-Agent Debate Logic
+│   └── models.py              # Shared Pydantic data models
+└── database/
+    ├── supabase_client.py     # Supabase DB Wrapper
+    └── qdrant_client.py       # Vector DB Wrapper
 ```

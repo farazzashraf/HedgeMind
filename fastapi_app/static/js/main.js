@@ -28,6 +28,14 @@ async function handleFormSubmit(e) {
 
     const reposText = document.getElementById('repo_urls').value.trim();
     const candidateName = document.getElementById('candidate_name').value.trim();
+    
+    // ✅ NEW: Get and parse email list
+    const emailsText = document.getElementById('candidate_emails').value.trim();
+    // Split by comma, trim whitespace, and remove empty entries
+    const candidateEmails = emailsText 
+        ? emailsText.split(',').map(email => email.trim()).filter(email => email.length > 0)
+        : [];
+
     const urls = reposText.split('\n').filter(url => url.trim());
 
     if (urls.length < 1 || urls.length > 5) {
@@ -50,7 +58,8 @@ async function handleFormSubmit(e) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 repo_urls: urls,
-                candidate_name: candidateName || null
+                candidate_name: candidateName || null,
+                candidate_emails: candidateEmails // ✅ Pass the array to backend
             })
         });
 
@@ -88,18 +97,16 @@ async function stopAssessment() {
     const agentName = activeAgent ? activeAgent.replace(' ⚡', '') : 'Unknown';
     const isAgentRunning = activeAgent && activeAgent.includes('⚡');
 
-    // NO CONFIRMATION - just stop immediately with visual feedback
-
     // Immediately show stopping state
     stopBtn.disabled = true;
     stopBtn.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i> Stopping...';
     stopBtn.classList.remove('bg-red-600', 'hover:bg-red-700');
     stopBtn.classList.add('bg-yellow-600', 'cursor-not-allowed');
 
-    // Show notification banner immediately
+    // Show notification banner
     showStopNotification(agentName, isAgentRunning);
 
-    // Add stopping message to log immediately with time estimate
+    // Add stopping message to log
     const logConsole = document.getElementById('logConsole');
     const stoppingMsg = document.createElement('div');
     stoppingMsg.className = 'log-entry log-warning';
@@ -113,9 +120,6 @@ async function stopAssessment() {
     logConsole.appendChild(stoppingMsg);
     logConsole.scrollTop = logConsole.scrollHeight;
 
-    // Show a non-blocking notification banner
-    showStopNotification(agentName, activeAgent && activeAgent.includes('⚡'));
-
     try {
         const response = await fetch(`/api/assessments/${currentAssessmentId}/stop`, {
             method: 'POST'
@@ -123,26 +127,17 @@ async function stopAssessment() {
 
         if (response.ok) {
             const data = await response.json();
-
-            // Update stopping message with server response
             const stoppingMsgEl = document.getElementById('stoppingMessage');
             if (stoppingMsgEl && data.note) {
                 stoppingMsgEl.innerHTML = `<span class="log-timestamp">[${new Date().toLocaleTimeString()}]</span> <span><i class="fas fa-hourglass-half fa-spin mr-1"></i> ⏳ ${data.note}</span>`;
             }
 
-            // Don't clear interval immediately - let it poll once more to get final state
             setTimeout(() => {
                 clearInterval(pollInterval);
-
-                // Update stopping message to stopped
                 if (stoppingMsgEl) {
                     stoppingMsgEl.innerHTML = `<span class="log-timestamp">[${new Date().toLocaleTimeString()}]</span> <span><i class="fas fa-stop-circle mr-1"></i> ⛔ Assessment stopped successfully</span>`;
                 }
-
-                // Remove notification banner
                 removeStopNotification();
-
-                // Reset UI
                 resetUI();
             }, 1500);
         } else {
@@ -151,20 +146,10 @@ async function stopAssessment() {
         }
     } catch (error) {
         console.error('Error stopping assessment:', error);
-
-        // Reset stop button on error
         stopBtn.disabled = false;
         stopBtn.innerHTML = '<i class="fas fa-stop mr-2"></i> Stop Assessment';
         stopBtn.classList.remove('bg-yellow-600', 'cursor-not-allowed');
         stopBtn.classList.add('bg-red-600', 'hover:bg-red-700');
-
-        // Update message
-        const stoppingMsgEl = document.getElementById('stoppingMessage');
-        if (stoppingMsgEl) {
-            stoppingMsgEl.className = 'log-entry log-error';
-            stoppingMsgEl.innerHTML = `<span class="log-timestamp">[${new Date().toLocaleTimeString()}]</span> <span><i class="fas fa-exclamation-circle mr-1"></i> ❌ Stop failed: ${error.message}</span>`;
-        }
-
         alert('Error stopping assessment: ' + error.message);
     }
 }
@@ -177,8 +162,6 @@ async function pollStatus() {
         const response = await fetch(`/api/assessments/${currentAssessmentId}`);
         const data = await response.json();
 
-        console.log('Poll update:', data.current_phase, 'Active:', data.active_agent, 'Logs:', data.logs.length);
-
         // Update progress bar
         const progress = Math.round(data.progress);
         document.getElementById('progressBar').style.width = progress + '%';
@@ -186,8 +169,7 @@ async function pollStatus() {
 
         // Update metrics
         document.getElementById('metricTime').textContent = data.elapsed_seconds + 's';
-
-        // Show current project being processed OR completed count
+        
         const projectDisplay = data.current_project > data.projects_completed
             ? `${data.current_project}/${data.total_projects}`
             : `${data.projects_completed}/${data.total_projects}`;
@@ -195,19 +177,16 @@ async function pollStatus() {
 
         document.getElementById('metricAPI').textContent = data.api_calls;
 
-        // Show active agent or count of completed agents
         const agentDisplay = data.active_agent
             ? `${data.active_agent} ⚡`
             : Object.keys(data.agent_timings).length;
         document.getElementById('metricAgents').textContent = agentDisplay;
 
-        // Update phase timeline with current phase
+        // Update timeline & logs
         updatePhaseTimeline(data.current_phase, data.active_agent);
-
-        // Update logs
         updateLogs(data.logs);
 
-        // Check if complete
+        // Check completion state
         if (data.status === 'complete') {
             clearInterval(pollInterval);
             await loadResults();
@@ -233,14 +212,11 @@ function updatePhaseTimeline(currentPhase, activeAgent) {
     badges.forEach((badge, index) => {
         const phase = badge.dataset.phase;
         const phaseIndex = phaseOrder.indexOf(phase);
-
-        // Remove all status attributes
         badge.removeAttribute('data-status');
 
         if (phaseIndex < currentIndex) {
             badge.setAttribute('data-status', 'complete');
         } else if (phaseIndex === currentIndex) {
-            // Mark as active if this is the current phase
             badge.setAttribute('data-status', 'active');
         } else {
             badge.setAttribute('data-status', 'pending');
@@ -251,11 +227,7 @@ function updatePhaseTimeline(currentPhase, activeAgent) {
 // Update logs
 function updateLogs(logs) {
     const logConsole = document.getElementById('logConsole');
-
-    if (!logConsole) {
-        console.error('Log console element not found!');
-        return;
-    }
+    if (!logConsole) return;
 
     if (logs.length === 0) {
         logConsole.innerHTML = '<div class="log-entry text-gray-400"><i class="fas fa-info-circle mr-2"></i>No logs yet...</div>';
@@ -277,7 +249,6 @@ function updateLogs(logs) {
         `;
     }).join('');
 
-    // Scroll to bottom
     logConsole.scrollTop = logConsole.scrollHeight;
 }
 
@@ -299,16 +270,12 @@ async function loadResults() {
         const response = await fetch(`/api/assessments/${currentAssessmentId}/result`);
         assessmentResult = await response.json();
 
-        // Show results section
         document.getElementById('resultsSection').classList.remove('hidden');
-
-        // Scroll to results
         document.getElementById('resultsSection').scrollIntoView({ behavior: 'smooth' });
 
-        // Populate biography
         document.getElementById('biographyText').textContent = assessmentResult.biography;
 
-        // Populate Reports Tab (Agent 4 - Reporter)
+        // Populate Reports (Agent 4)
         const reportsContainer = document.getElementById('reportsContainer');
         reportsContainer.innerHTML = assessmentResult.projects.map((p, i) => `
             <div class="bg-gradient-to-br from-white to-indigo-50 rounded-xl p-6 border-2 border-indigo-200 shadow-lg">
@@ -321,9 +288,7 @@ async function loadResults() {
                         <i class="fas fa-robot mr-1"></i>Agent 4 Report
                     </span>
                 </div>
-                <p class="text-sm text-indigo-600 mb-4">
-                    <i class="fas fa-link mr-2"></i>${escapeHtml(p.url)}
-                </p>
+                <p class="text-sm text-indigo-600 mb-4"><i class="fas fa-link mr-2"></i>${escapeHtml(p.url)}</p>
                 <div class="bg-white rounded-lg p-6 shadow-inner border border-indigo-100">
                     <div class="prose prose-indigo max-w-none">
                         <pre class="whitespace-pre-wrap text-gray-800 leading-relaxed font-sans">${escapeHtml(p.report)}</pre>
@@ -332,81 +297,38 @@ async function loadResults() {
             </div>
         `).join('');
 
-        // Populate tech stack
+        // Populate Tech Stack & Strengths
         const techStack = document.getElementById('techStack');
         const techs = assessmentResult.encoded_data.tech_stack || [];
-        techStack.innerHTML = techs.length > 0
-            ? techs.map(t => `<span class="tech-chip">${escapeHtml(t)}</span>`).join('')
-            : '<p class="text-gray-500">No tech stack data available</p>';
+        techStack.innerHTML = techs.map(t => `<span class="tech-chip">${escapeHtml(t)}</span>`).join('');
 
-        // Populate frameworks
         const frameworks = document.getElementById('frameworks');
         const fws = assessmentResult.encoded_data.frameworks || [];
-        frameworks.innerHTML = fws.length > 0
-            ? fws.map(f => `<span class="tech-chip">${escapeHtml(f)}</span>`).join('')
-            : '<p class="text-gray-500">No frameworks data available</p>';
+        frameworks.innerHTML = fws.map(f => `<span class="tech-chip">${escapeHtml(f)}</span>`).join('');
 
-        // Populate strengths
         const strengths = document.getElementById('strengths');
         const strs = assessmentResult.encoded_data.primary_strengths || [];
-        strengths.innerHTML = strs.length > 0
-            ? strs.map(s => `<li>${escapeHtml(s)}</li>`).join('')
-            : '<li class="text-gray-500">No strengths data available</li>';
+        strengths.innerHTML = strs.map(s => `<li>${escapeHtml(s)}</li>`).join('');
 
-        // Populate growth areas
         const growthAreas = document.getElementById('growthAreas');
         const gas = assessmentResult.encoded_data.growth_areas || [];
-        growthAreas.innerHTML = gas.length > 0
-            ? gas.map(g => `<li>${escapeHtml(g)}</li>`).join('')
-            : '<li class="text-gray-500">No growth areas data available</li>';
+        growthAreas.innerHTML = gas.map(g => `<li>${escapeHtml(g)}</li>`).join('');
 
-        // Populate projects
+        // Populate Projects
         const projectsContainer = document.getElementById('projectsContainer');
         projectsContainer.innerHTML = assessmentResult.projects.map((p, i) => `
             <div class="project-card">
-                <h4>
-                    <i class="fas fa-folder-open mr-2 text-indigo-600"></i>
-                    Project ${i + 1}: ${escapeHtml(p.url.split('/').pop())}
-                </h4>
-                <p class="text-sm text-gray-600 mb-3">
-                    <i class="fas fa-link mr-2"></i>${escapeHtml(p.url)}
-                </p>
+                <h4><i class="fas fa-folder-open mr-2 text-indigo-600"></i>Project ${i + 1}: ${escapeHtml(p.url.split('/').pop())}</h4>
+                <p class="text-sm text-gray-600 mb-3"><i class="fas fa-link mr-2"></i>${escapeHtml(p.url)}</p>
                 
-                <details class="mb-3">
-                    <summary>
-                        <i class="fas fa-drafting-compass mr-2"></i>Blueprint
-                    </summary>
-                    <pre class="mt-2">${escapeHtml(p.blueprint)}</pre>
-                </details>
-                
-                <details class="mb-3">
-                    <summary>
-                        <i class="fas fa-question-circle mr-2"></i>Questions (${p.questions.length})
-                    </summary>
-                    <ul class="mt-2 list-disc list-inside space-y-1 bg-white p-4 rounded-lg">
-                        ${p.questions.map(q => `<li>${escapeHtml(q)}</li>`).join('')}
-                    </ul>
-                </details>
-                
-                <details class="mb-3">
-                    <summary>
-                        <i class="fas fa-search mr-2"></i>Evidence
-                    </summary>
-                    <pre class="mt-2">${escapeHtml(p.evidence)}</pre>
-                </details>
-                
-                <details open class="mb-3">
-                    <summary class="bg-gradient-to-r from-indigo-50 to-purple-50 p-3 rounded-lg font-bold text-indigo-700">
-                        <i class="fas fa-file-alt mr-2"></i>Assessment Report (Agent 4)
-                    </summary>
-                    <div class="mt-2 bg-white p-6 rounded-lg border-l-4 border-indigo-500 shadow-sm">
-                        <pre class="whitespace-pre-wrap text-gray-800 leading-relaxed">${escapeHtml(p.report)}</pre>
-                    </div>
-                </details>
+                <details class="mb-3"><summary><i class="fas fa-drafting-compass mr-2"></i>Blueprint</summary><pre class="mt-2">${escapeHtml(p.blueprint)}</pre></details>
+                <details class="mb-3"><summary><i class="fas fa-question-circle mr-2"></i>Questions</summary><ul class="mt-2 list-disc list-inside bg-white p-4 rounded-lg">${p.questions.map(q => `<li>${escapeHtml(q)}</li>`).join('')}</ul></details>
+                <details class="mb-3"><summary><i class="fas fa-search mr-2"></i>Evidence</summary><pre class="mt-2">${escapeHtml(p.evidence)}</pre></details>
+                <details open class="mb-3"><summary class="bg-gradient-to-r from-indigo-50 to-purple-50 p-3 rounded-lg font-bold text-indigo-700"><i class="fas fa-file-alt mr-2"></i>Assessment Report</summary><div class="mt-2 bg-white p-6 rounded-lg border-l-4 border-indigo-500 shadow-sm"><pre class="whitespace-pre-wrap text-gray-800 leading-relaxed">${escapeHtml(p.report)}</pre></div></details>
             </div>
         `).join('');
 
-        // Reset button
+        // Reset UI
         const btn = document.getElementById('startBtn');
         const btnText = document.getElementById('btnText');
         const btnSpinner = document.getElementById('btnSpinner');
@@ -415,8 +337,6 @@ async function loadResults() {
         btn.disabled = false;
         btnText.textContent = 'Start New Assessment';
         btnSpinner.classList.add('hidden');
-
-        // Show start button, hide stop button
         btn.classList.remove('hidden');
         stopBtn.classList.add('hidden');
 
@@ -426,15 +346,9 @@ async function loadResults() {
     }
 }
 
-// Switch tabs
 function switchTab(tabName) {
-    // Update buttons
-    document.querySelectorAll('.tab-btn').forEach(btn => {
-        btn.classList.remove('active');
-    });
+    document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
     document.querySelector(`[data-tab="${tabName}"]`).classList.add('active');
-
-    // Update content
     document.querySelectorAll('.tab-content').forEach(content => {
         content.classList.remove('active');
         content.classList.add('hidden');
@@ -444,13 +358,9 @@ function switchTab(tabName) {
     targetTab.classList.add('active');
 }
 
-// Download JSON
 function downloadJSON() {
     if (!assessmentResult) return;
-
-    const blob = new Blob([JSON.stringify(assessmentResult, null, 2)], {
-        type: 'application/json'
-    });
+    const blob = new Blob([JSON.stringify(assessmentResult, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -459,32 +369,9 @@ function downloadJSON() {
     URL.revokeObjectURL(url);
 }
 
-// Download Markdown
 function downloadMarkdown() {
     if (!assessmentResult) return;
-
-    const md = `# Assessment Report
-
-## Professional Profile
-${assessmentResult.biography}
-
-## Encoded Data
-\`\`\`json
-${JSON.stringify(assessmentResult.encoded_data, null, 2)}
-\`\`\`
-
-## Projects
-${assessmentResult.projects.map((p, i) => `
-### Project ${i + 1}: ${p.url}
-
-#### Blueprint
-${p.blueprint}
-
-#### Report
-${p.report}
-`).join('\n')}
-`;
-
+    const md = `# Assessment Report\n\n## Professional Profile\n${assessmentResult.biography}\n\n## Projects\n${assessmentResult.projects.map((p, i) => `### Project ${i + 1}: ${p.url}\n${p.report}`).join('\n')}`;
     const blob = new Blob([md], { type: 'text/markdown' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -494,18 +381,12 @@ ${p.report}
     URL.revokeObjectURL(url);
 }
 
-// Download Logs
 async function downloadLogs() {
     if (!currentAssessmentId) return;
-
     try {
         const response = await fetch(`/api/assessments/${currentAssessmentId}/logs`);
         const data = await response.json();
-
-        const logText = data.logs.map(l =>
-            `[${l.timestamp}] [${l.level.toUpperCase()}] ${l.agent ? '[' + l.agent + '] ' : ''}${l.message}`
-        ).join('\n');
-
+        const logText = data.logs.map(l => `[${l.timestamp}] [${l.level.toUpperCase()}] ${l.agent ? '[' + l.agent + '] ' : ''}${l.message}`).join('\n');
         const blob = new Blob([logText], { type: 'text/plain' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -515,97 +396,43 @@ async function downloadLogs() {
         URL.revokeObjectURL(url);
     } catch (error) {
         console.error('Download logs error:', error);
-        alert('Error downloading logs: ' + error.message);
     }
 }
 
-// Reset UI
 function resetUI() {
     const btn = document.getElementById('startBtn');
     const btnText = document.getElementById('btnText');
     const btnSpinner = document.getElementById('btnSpinner');
     const stopBtn = document.getElementById('stopBtn');
-
     btn.disabled = false;
     btnText.textContent = 'Start Assessment';
     btnSpinner.classList.add('hidden');
-
-    // Show start button, hide stop button
     btn.classList.remove('hidden');
     stopBtn.classList.add('hidden');
-
-    // Reset stop button styling
-    stopBtn.disabled = false;
-    stopBtn.innerHTML = '<i class="fas fa-stop mr-2"></i> Stop Assessment';
-    stopBtn.classList.remove('bg-yellow-600', 'cursor-not-allowed');
-    stopBtn.classList.add('bg-red-600', 'hover:bg-red-700');
 }
 
-// Show stop notification banner
 function showStopNotification(agentName, isAgentRunning) {
-    // Remove existing notification if any
     removeStopNotification();
-
     const notification = document.createElement('div');
     notification.id = 'stopNotificationBanner';
-    notification.style.cssText = `
-        position: fixed;
-        top: 20px;
-        left: 50%;
-        transform: translateX(-50%);
-        background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
-        color: white;
-        padding: 16px 24px;
-        border-radius: 12px;
-        box-shadow: 0 10px 40px rgba(0,0,0,0.3);
-        z-index: 9999;
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        font-weight: 500;
-        animation: slideDown 0.3s ease-out;
-    `;
-
+    notification.style.cssText = `position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); color: white; padding: 16px 24px; border-radius: 12px; box-shadow: 0 10px 40px rgba(0,0,0,0.3); z-index: 9999; display: flex; align-items: center; gap: 12px; font-weight: 500; animation: slideDown 0.3s ease-out;`;
     const timeEstimate = isAgentRunning ? '30 sec - 2 min' : '~10 sec';
-
-    notification.innerHTML = `
-        <i class="fas fa-spinner fa-spin" style="font-size: 20px;"></i>
-        <div>
-            <div style="font-size: 14px; font-weight: 600;">⏳ Stopping Assessment...</div>
-            <div style="font-size: 12px; opacity: 0.9;">
-                ${isAgentRunning ? `Waiting for "${agentName}" to finish` : 'Stopping shortly'} 
-                • ETA: ${timeEstimate}
-            </div>
-        </div>
-    `;
-
-    // Add animation keyframes
+    notification.innerHTML = `<i class="fas fa-spinner fa-spin" style="font-size: 20px;"></i><div><div style="font-size: 14px; font-weight: 600;">⏳ Stopping Assessment...</div><div style="font-size: 12px; opacity: 0.9;">${isAgentRunning ? `Waiting for "${agentName}" to finish` : 'Stopping shortly'} • ETA: ${timeEstimate}</div></div>`;
+    
     const style = document.createElement('style');
     style.id = 'stopNotificationStyle';
-    style.textContent = `
-        @keyframes slideDown {
-            from { opacity: 0; transform: translateX(-50%) translateY(-20px); }
-            to { opacity: 1; transform: translateX(-50%) translateY(0); }
-        }
-    `;
+    style.textContent = `@keyframes slideDown { from { opacity: 0; transform: translateX(-50%) translateY(-20px); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }`;
     document.head.appendChild(style);
-
     document.body.appendChild(notification);
 }
 
-// Remove stop notification banner
 function removeStopNotification() {
     const notification = document.getElementById('stopNotificationBanner');
-    if (notification) {
-        notification.remove();
-    }
+    if (notification) notification.remove();
     const style = document.getElementById('stopNotificationStyle');
-    if (style) {
-        style.remove();
-    }
+    if (style) style.remove();
 }
 
-// Utility: Escape HTML
 function escapeHtml(text) {
     const div = document.createElement('div');
     div.textContent = text;

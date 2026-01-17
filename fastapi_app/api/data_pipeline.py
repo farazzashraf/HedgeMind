@@ -15,7 +15,6 @@ from urllib.parse import urlparse, urlunparse, quote
 import requests
 from requests.exceptions import RequestException
 import signal
-
 from api.tools.embedder import get_embedder
 
 # Configure logging
@@ -900,12 +899,13 @@ class DatabaseManager:
     def __init__(self):
         self.repo_url_or_path = None
         self.repo_paths = None
+        self.fraud_analysis = {}
 
     def prepare_database(self, repo_url_or_path: str, repo_type: str = None, access_token: str = None,
                          embedder_type: str = None, is_ollama_embedder: bool = None,
                          excluded_dirs: List[str] = None, excluded_files: List[str] = None,
                          included_dirs: List[str] = None, included_files: List[str] = None,
-                         candidate_id: str = None, project_id: str = None,
+                         candidate_email: str = None, candidate_id: str = None, project_id: str = None,
                          store_to_qdrant: bool = True, assessment_id: str = None) -> List[Document]:
         """
         Create a new database from the repository.
@@ -936,6 +936,22 @@ class DatabaseManager:
         self.reset_database()
         self._create_repo(repo_url_or_path, repo_type,
                           access_token, assessment_id=assessment_id)
+
+        # Run fraud detection after repository is available locally (best-effort)
+        try:
+            from api.fraud_detection import FraudDetector
+            detector = FraudDetector()
+            save_dir = self.repo_paths.get("save_repo_dir") if self.repo_paths else None
+            if save_dir:
+                analysis = detector.analyze_repo(save_repo_dir=save_dir,
+                                                 repo_url=repo_url_or_path,
+                                                 repo_type=repo_type,
+                                                 access_token=access_token,
+                                                 candidate_email=candidate_email)
+                self.fraud_analysis = analysis
+                logger.info(f"Fraud analysis: {analysis.get('summary')}")
+        except Exception as e:
+            logger.warning(f"Fraud detection failed: {e}")
 
         # Prepare database and store to Qdrant during embedding (not after)
         documents = self.prepare_db_index(

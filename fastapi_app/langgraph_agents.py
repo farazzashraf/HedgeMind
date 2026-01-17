@@ -20,6 +20,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, StateGraph
 from pydantic import BaseModel, Field, SecretStr
+import sys
 
 # Local imports
 from adalflow.core.types import Document
@@ -35,7 +36,16 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
-load_dotenv()
+
+# Load environment variables from the project root
+from pathlib import Path
+dotenv_path = Path(__file__).parent.parent / ".env"
+if dotenv_path.exists():
+    load_dotenv(dotenv_path=dotenv_path, override=True)
+    logger.info(f"✅ Loaded environment from {dotenv_path}")
+else:
+    load_dotenv(override=True)  # Fallback to default search
+    logger.warning(f"⚠️ .env not found at {dotenv_path}, falling back to default search")
 
 # ============================================================================
 # EMBEDDER IMPORT
@@ -397,48 +407,186 @@ class LangGraphAgents:
     def __init__(self) -> None:
         """Initialize LangGraph agents with configured LLM models.
 
-        Raises:
-            ValueError: If OPENROUTER_API_KEY not found in environment
+        Detection priority for LLM providers: OpenRouter -> Groq -> Ollama (local)
         """
+
+        # Read env keys (may be None)
         self.openrouter_key = os.getenv("OPENROUTER_API_KEY")
+        self.groq_key = os.getenv("GROQ_API_KEY")
+        # Local Ollama URL can be overridden via env
+        self.ollama_url = os.getenv("OLLAMA_URL", "http://localhost:11434/v1")
 
-        if not self.openrouter_key:
-            raise ValueError("OPENROUTER_API_KEY not found in environment")
+        # Decide provider priority: OpenRouter -> Groq -> Ollama
+        if self.openrouter_key:
+            self.provider = "openrouter"
+        elif self.groq_key:
+            self.provider = "groq"
+        else:
+            self.provider = "ollama"
 
-        # Model configuration
-        self.model = "openai/gpt-oss-120b"  # Primary model
-        self.reasoning_model = "tngtech/deepseek-r1t2-chimera:free"  # Reasoning tasks
-        self.supported_model = "openai/gpt-oss-120b"  # Generation tasks
-        self.fallback_model = "mistralai/devstral-2512:free"  # Fallback option
+        logger.info(f"LLM provider selection: {self.provider}")
 
-        # Initialize LLMs with appropriate temperatures
+        # Model configuration - choose models per provider
+        # Defaults for OpenRouter (kept as before)
+        if self.provider == "openrouter":
+            self.model = "openai/gpt-oss-120b"
+            self.reasoning_model = "tngtech/deepseek-r1t2-chimera:free"
+            self.supported_model = "meta-llama/llama-3.3-70b-instruct:free"
+            self.fallback_model = "mistralai/devstral-2512:free"
+        elif self.provider == "groq":
+            # For Groq prefer openai/gpt-oss-120b and llama-3.3-70b-versatile
+            self.model = "openai/gpt-oss-120b"
+            self.reasoning_model = "llama-3.3-70b-versatile"
+            self.supported_model = "llama-3.3-70b-versatile"
+            self.fallback_model = "mistralai/devstral-2512:free"
+        else:
+            # Ollama (local) defaults
+            # Use local Llama 3.1 as primary and DeepSeek R1 for reasoning
+            self.model = "llama3.1"
+            self.reasoning_model = "deepseek-r1"
+            self.supported_model = "llama3.1"
+            self.fallback_model = "deepseek-r1"
+
+        # Initialize LLMs with provider-specific config
+        # Initialize client set and provider index for runtime switching
+        self.provider_order = ["openrouter", "groq", "ollama"]
+        self.provider_index = self.provider_order.index(self.provider) if self.provider in self.provider_order else 0
+        self._init_llm_clients()
+
+    def _init_llm_clients(self):
+        """Initialize ChatOpenAI clients for the current `self.provider`."""
+        # Ensure model names match the active provider when switching at runtime
+        if self.provider == "openrouter":
+            self.model = "openai/gpt-oss-120b"
+            self.reasoning_model = "tngtech/deepseek-r1t2-chimera:free"
+            self.supported_model = "meta-llama/llama-3.3-70b-instruct:free"
+            self.fallback_model = "mistralai/devstral-2512:free"
+        elif self.provider == "groq":
+            self.model = "openai/gpt-oss-120b"
+            self.reasoning_model = "llama-3.3-70b-versatile"
+            self.supported_model = "llama-3.3-70b-versatile"
+            self.fallback_model = "mistralai/devstral-2512:free"
+        else:
+            self.model = "llama3.1"
+            self.reasoning_model = "deepseek-r1"
+            self.supported_model = "llama3.1"
+            self.fallback_model = "deepseek-r1"
+        if self.provider == "openrouter":
+            base_url = "https://openrouter.ai/api/v1"
+            api_key = self.openrouter_key
+        elif self.provider == "groq":
+            base_url = "https://api.groq.com/openai/v1"
+            api_key = self.groq_key
+        else:  # ollama (local)
+            base_url = self.ollama_url
+            api_key = "ollama"
+
+        # Create ChatOpenAI clients for each agent type using the selected provider
         self.llm_primary = ChatOpenAI(
             model=self.model,
-            api_key=self.openrouter_key,
-            base_url="https://openrouter.ai/api/v1",
-            temperature=0.1
+            api_key=api_key,
+            base_url=base_url,
+            temperature=0.1,
         )
 
         self.llm_reasoning = ChatOpenAI(
             model=self.reasoning_model,
-            api_key=self.openrouter_key,
-            base_url="https://openrouter.ai/api/v1",
-            temperature=0.2
+            api_key=api_key,
+            base_url=base_url,
+            temperature=0.2,
         )
 
         self.llm_supported = ChatOpenAI(
             model=self.supported_model,
-            api_key=self.openrouter_key,
-            base_url="https://openrouter.ai/api/v1",
-            temperature=0.1
+            api_key=api_key,
+            base_url=base_url,
+            temperature=0.1,
         )
 
         self.llm_fallback = ChatOpenAI(
             model=self.fallback_model,
-            api_key=self.openrouter_key,
-            base_url="https://openrouter.ai/api/v1",
-            temperature=0.1
+            api_key=api_key,
+            base_url=base_url,
+            temperature=0.1,
         )
+
+    def _switch_to_next_provider(self) -> bool:
+        """Switch to the next provider in priority order. Returns True if switched."""
+        current = self.provider_index
+        for i in range(current + 1, len(self.provider_order)):
+            candidate = self.provider_order[i]
+            # Only switch to providers that are applicable (keys present or ollama)
+            if candidate == "openrouter" and not self.openrouter_key:
+                continue
+            if candidate == "groq" and not self.groq_key:
+                continue
+            # Switch
+            self.provider = candidate
+            self.provider_index = i
+            logger.warning(f"Switching LLM provider to: {self.provider}")
+            self._init_llm_clients()
+            return True
+        logger.warning("No alternate LLM provider available to switch to.")
+        return False
+
+    def _invoke_llm(self, agent_type: str, messages, config: dict = None):
+        """Invoke the selected llm for `agent_type` with automatic fallback on common API errors.
+
+        Returns the model response object or raises the last exception.
+        """
+        # Helper to actually call the underlying ChatOpenAI instance
+        def call_once():
+            # pick attribute name
+            attr = {
+                "primary": "llm_primary",
+                "reasoning": "llm_reasoning",
+                "supported": "llm_supported",
+                "fallback": "llm_fallback",
+            }.get(agent_type, "llm_primary")
+
+            llm = getattr(self, attr)
+            if config and hasattr(llm, "with_config"):
+                llm_call = llm.with_config(config)
+            else:
+                llm_call = llm
+            return llm_call.invoke(messages)
+
+        try:
+            return call_once()
+        except Exception as e:
+            msg = str(e).lower()
+            # Detect quota/credit/max_tokens/rate-limit style errors and try fallback
+            if any(k in msg for k in ("402", "credits", "max_tokens", "insufficient", "rate limit", "429")):
+                logger.warning(f"LLM provider {self.provider} failed with '{e}'. Attempting fallback.")
+                switched = self._switch_to_next_provider()
+                if switched:
+                    try:
+                        return call_once()
+                    except Exception as e2:
+                        logger.error(f"Fallback provider {self.provider} also failed: {e2}")
+                        raise
+            # Not a fallback-able error or no provider available
+            raise
+
+    class LLMProxy:
+        """A small proxy that exposes `.invoke()` and `.with_config()` to match ChatOpenAI API.
+
+        It delegates actual calls to the parent LangGraphAgents._invoke_llm so fallback logic is centralized.
+        """
+
+        def __init__(self, parent, agent_type: str):
+            self.parent = parent
+            self.agent_type = agent_type
+            self._config = None
+
+        def with_config(self, cfg: dict):
+            proxy = LangGraphAgents.LLMProxy(self.parent, self.agent_type)
+            proxy._config = cfg
+            return proxy
+
+        def invoke(self, messages):
+            return self.parent._invoke_llm(self.agent_type, messages, config=self._config)
+
 
     def _get_llm(self, agent_type: str = "primary", temperature: float = None) -> ChatOpenAI:
         """Get appropriate LLM for agent type with temperature override.
@@ -450,20 +598,12 @@ class LangGraphAgents:
         Returns:
             Configured ChatOpenAI LLM instance
         """
-        if agent_type == "reasoning":
-            llm = self.llm_reasoning
-            temp = temperature if temperature is not None else 0.2
-        elif agent_type == "supported":
-            llm = self.llm_supported
-            temp = temperature if temperature is not None else 0.1
-        elif agent_type == "fallback":
-            llm = self.llm_fallback
-            temp = temperature if temperature is not None else 0.1
-        else:  # primary
-            llm = self.llm_primary
-            temp = temperature if temperature is not None else 0.1
-
-        return llm.with_config({"temperature": temp}) if hasattr(llm, 'with_config') else llm
+        # Return a proxy that will call through to _invoke_llm to enable fallback behavior
+        proxy = LangGraphAgents.LLMProxy(self, agent_type if agent_type in ("reasoning", "supported", "fallback") else "primary")
+        # If caller expects to override temperature via with_config, honor it by returning a proxy with config
+        if temperature is not None:
+            return proxy.with_config({"temperature": temperature})
+        return proxy
 
     # =========================================================================
     # AGENT 1: ARCHITECT (Phase 2.2)

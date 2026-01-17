@@ -1,17 +1,16 @@
-
 import logging
 import json
 import os
+import re
 from typing import List, Dict, Any, Optional
 
 from openai import OpenAI
-from pydantic import BaseModel, Field
 from database.supabase_client import SupabaseClient
 from matching.models import CandidateMatch, AgentMatchResult
 
 logger = logging.getLogger(__name__)
 
-# --- Tool Schema for OpenAI ---
+# --- Tool Schema ---
 SEARCH_CANDIDATES_TOOL = {
     "type": "function",
     "function": {
@@ -22,7 +21,7 @@ SEARCH_CANDIDATES_TOOL = {
             "properties": {
                 "min_score": {
                     "type": "integer", 
-                    "description": "Minimum vetted score (0-100). Default 0."
+                    "description": "Minimum vetted score (0-100). Try 0 first to get maximum results."
                 },
                 "max_score": {
                     "type": "integer", 
@@ -31,17 +30,17 @@ SEARCH_CANDIDATES_TOOL = {
                 "tech_filter": {
                     "type": "array", 
                     "items": {"type": "string"},
-                    "description": "List of specific technologies to look for (e.g. ['python', 'react']). Case-insensitive."
+                    "description": "List of specific technologies (e.g. ['python', 'react']). Case-insensitive."
                 },
                 "domain_filter": {
                     "type": "array", 
                     "items": {"type": "string"},
-                    "description": "List of industry domains (e.g. ['healthcare', 'finance']). Case-insensitive."
+                    "description": "List of industry domains (e.g. ['healthcare']). Case-insensitive."
                 },
                 "readiness_level": {
                     "type": "string", 
                     "enum": ["ready", "guidance_needed", "not_ready"],
-                    "description": "Readiness level ('ready' for Senior/Mid, 'guidance_needed' for Junior/Mid)"
+                    "description": "Readiness level ('ready' for Senior/Mid)"
                 },
                 "limit": {
                     "type": "integer", 
@@ -55,83 +54,90 @@ SEARCH_CANDIDATES_TOOL = {
 
 class CustomSQLAgent:
     """
-    A Custom ReAct Loop Agent that iteratively queries the Supabase database
-    to find the best candidates for a given requirement.
-    Uses OpenAI API directly (no LangChain).
+    A Custom ReAct Loop Agent that iteratively queries the Supabase database.
+    Prioritizes Groq > OpenRouter > OpenAI, and falls back to Local Ollama.
     """
 
     def __init__(self):
-        # Configure OpenAI Client (supports OpenRouter or standard OpenAI)
-        api_key = os.getenv("OPENAI_API_KEY")
-        base_url = None
-        
-        # Check OpenRouter
-        if not api_key:
-            api_key = os.getenv("OPENROUTER_API_KEY")
-            if api_key:
-                base_url = "https://openrouter.ai/api/v1"
-                self.model = "google/gemini-2.0-flash-001" # Default which works well for tool use
-                # Or try "openai/gpt-4o-mini" on OpenRouter
-        
-        if not api_key:
-             # Fallback to a warning instead of crash, maybe user fixes it later
-             logger.warning("Missing API Key. agent will fail if run.")
-             
-        self.client = OpenAI(api_key=api_key, base_url=base_url)
+        self.client = None
+        self.model = "gpt-4o-mini" # Default fallback
         self.db = SupabaseClient()
-        # Default model selection logic
-        if base_url:
-             self.model = "openai/gpt-4o-mini" # Robust default for OpenRouter
-        else:
-             self.model = "gpt-4o-mini"
+
+        # 1. CHECK GROQ (Fastest Cloud)
+        if os.getenv("GROQ_API_KEY"):
+            logger.info("SQLAgent: ⚡ Using Cloud Groq (Llama-3)")
+            self.client = OpenAI(
+                api_key=os.getenv("GROQ_API_KEY"), 
+                base_url="https://api.groq.com/openai/v1"
+            )
+            self.model = "llama-3.3-70b-versatile"
+
+        # 2. CHECK OPENROUTER / OPENAI (Cloud)
+        elif os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY"):
+            logger.info("SQLAgent: ☁️ Using Cloud (OpenAI/OpenRouter)")
+            api_key = os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")
+            base_url = "https://openrouter.ai/api/v1" if os.getenv("OPENROUTER_API_KEY") else None
+            
+            self.client = OpenAI(api_key=api_key, base_url=base_url)
+            if os.getenv("OPENROUTER_API_KEY"):
+                self.model = "openai/gpt-oss-120b" # Good for tools
         
+        # 3. FALLBACK: LOCAL OLLAMA
+        else:
+            logger.info("SQLAgent: 🦙 Using Local Ollama (gpt-oss)")
+            self.client = OpenAI(
+                api_key="ollama",
+                base_url="http://localhost:11434/v1"
+            )
+            self.model = "gpt-oss" 
+
+        if not self.client:
+            logger.warning("⚠️ No LLM client initialized for SQL Agent.")
+
+    def _call_llm(self, messages, tools=None, tool_choice=None):
+        """Wrapper for chat completions"""
+        if not self.client:
+            raise ValueError("LLM Client not initialized")
+            
+        return self.client.chat.completions.create(
+            model=self.model,
+            messages=messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            temperature=0.1
+        )
+
     def find_best_candidates(self, project_description: str) -> AgentMatchResult:
         """
         Main entry point. Runs the agent loop to find candidates.
-        Returns AgentMatchResult with candidates and extracted criteria.
         """
-        logger.info(f"🤖 Custom SQL Agent starting for project: {project_description}...")
+        logger.info(f"🤖 Custom SQL Agent starting search...")
         
-        # System Prompt
         system_prompt = """
         You are an expert technical recruiter matching candidates from a database to a project description.
         
-        Your Goal: Find the top 5-20 potential candidates. 
-        PRIORITY: RECALL > PRECISION. It is better to return 20 loosely matched candidates than 0 perfect ones.
+        Your Goal: Build a pool of 10-20 candidates.
+        PRIORITY: HIGH RECALL. It is critical to pass as many loosely relevant candidates as possible to the next stage (Vector Search).
+        
+        Search Strategy:
+        1. START BROAD: Use minimal filters initially. Set 'min_score' to 0 or 30.
+           - Example: {"tech_filter": ["python"], "min_score": 0}
+        2. DIVERSIFY: If you have Python candidates, try searching for related skills (e.g. "Django", "Data Science") in subsequent turns to find DIFFERENT people.
+        3. AVOID OVER-FILTERING: Do not combine many filters. Do not set 'min_score' high (>60) unless necessary.
         
         Process:
-        1. Analyze the Project Description.
-        2. Start with BROAD filters (e.g., just 'python' or 'javascript'). Do not get too specific initially.
-        3. Analyze results:
-           - If > 20 candidates: Add domains or more specific tech to narrow down.
-           - If < 5 candidates: REMOVE filters. Drop domains, drop specific libraries, lower the score.
-           - If 0 candidates: Search primarily by the main programming language only.
-        4. Repeat until you have 5-20 candidates.
-        5. FINAL STEP: Return a JSON object with:
-           - `candidates`: The list of IDs and basic info.
-           - `requirements`: Summary of tech/domains found.
-           - `vector_query`: A REFINED semantic search query. 
-           
-        CRITICAL: vector_query Instructions:
-        - DO NOT just copy the project description.
-        - DO NOT just list keywords.
-        - PERSPECTIVE: Imagine you are a headhunter writing a "Search Persona". Describe the technical accomplishments, architectural experience, and problem-solving history the ideal candidate must have.
-        - FOCUS on technical achievements and specific project complexities.
-        - Example 1: For a "Fintech app with high security", use: "Engineer who has built secure, audit-ready financial transaction systems and handled complex compliance requirements."
-        - Example 2: For a "Real-time chat with WebSockets", use: "Developer with experience in scaling real-time communication systems, managing websocket state, and ensuring message delivery at high concurrency."
-        - Example 3: For "AI RAG pipeline", use: "AI Engineer specialized in building production-grade RAG systems, optimizing vector database retrieval models, and managing LLM context windows."
-           
-        Format:
-           {
-             "candidates": [...],
-             "requirements": { "tech_stack": [...], "domains": [...], "seniority": "..." },
-             "vector_query": "The optimized semantic search query (e.g., 'Experienced engineer who has optimized HLS video streaming for low-latency under high concurrent load')"
-           }
-           
-        Important:
-        - The Vector Search stage will do the semantic ranking using your `vector_query`.
-        - `readiness_level` enum: 'ready', 'guidance_needed', 'not_ready'.
-        - Always return the FINAL JSON object when finished.
+        1. Analyze Project.
+        2. Execute Search 1 (Broad).
+        3. Execute Search 2 (Different keyword/angle).
+        4. Return the aggregated list.
+        
+        The system will automatically accumulate unique candidates from all your searches.
+        
+        Final JSON Output Format (if no tool called):
+        {
+          "requirements": { "tech_stack": [...], "domains": [...] },
+          "vector_query": "refined semantic query string"
+        }
         """
 
         messages = [
@@ -141,45 +147,51 @@ class CustomSQLAgent:
 
         # Agent Loop
         max_turns = 5
-        candidates_found = []
+        best_candidates_found = [] # List of unique dicts
         requirements_found = {}
-        query_logs = []
+        query_logs = ["System: Starting search loop..."]
 
         for turn in range(max_turns):
             logger.info(f"🔄 Turn {turn + 1}/{max_turns}")
 
             try:
                 # 1. Call LLM
-                response = self.client.chat.completions.create(
-                    model=self.model,
+                response = self._call_llm(
                     messages=messages,
                     tools=[SEARCH_CANDIDATES_TOOL],
-                    tool_choice="auto",
-                    temperature=0.2,
+                    tool_choice="auto"
                 )
                 
                 msg = response.choices[0].message
-                messages.append(msg) # Add assistant message to history
+                messages.append(msg) 
 
                 # 2. Check for Tool Calls
                 if msg.tool_calls:
                     for tool_call in msg.tool_calls:
                         function_name = tool_call.function.name
-                        arguments = json.loads(tool_call.function.arguments)
                         
-                        # Capture the filters used in the last successful search as "requirements"
+                        # --- SAFE JSON PARSING ---
+                        try:
+                            args_str = tool_call.function.arguments
+                            if not args_str:
+                                arguments = {}
+                            else:
+                                arguments = json.loads(args_str)
+                        except json.JSONDecodeError:
+                            logger.error(f"❌ Failed to parse tool arguments: {tool_call.function.arguments}")
+                            query_logs.append(f"Turn {turn+1} Error: LLM returned invalid JSON arguments. Skipping.")
+                            continue 
+                        
                         if function_name == "search_candidates":
                             requirements_found = {
                                 "tech_stack": arguments.get("tech_filter", []),
                                 "domains": arguments.get("domain_filter", []),
                                 "seniority": arguments.get("readiness_level", "Unknown")
                             }
-                            # Log query logic
-                            query_logs.append(f"Turn {turn+1}: Querying DB with {json.dumps(arguments)}")
-                        
-                        logger.info(f"🛠️ Agent calling {function_name}({arguments})")
-                        
-                        if function_name == "search_candidates":
+                            
+                            logger.info(f"🛠️ Tool Call: {arguments}")
+                            query_logs.append(f"Turn {turn+1}: Filters: {arguments.get('tech_filter', [])} | Min Score: {arguments.get('min_score', 0)}")
+                            
                             # Execute DB Search
                             results = self._search_candidates(**arguments)
                             
@@ -188,72 +200,68 @@ class CustomSQLAgent:
                                 "role": "tool",
                                 "tool_call_id": tool_call.id,
                                 "name": function_name,
-                                "content": json.dumps(results[:20]) # Limit context size
+                                "content": json.dumps(results[:20]) 
                             }
                             messages.append(tool_output)
+                            # ✅ NEW: LOG THE REASONING HERE
+                            if msg.content:
+                                # Clean up newlines for cleaner logs
+                                thought = msg.content.replace('\n', ' ')[:200] # Log first 200 chars
+                                logger.info(f"💭 LLM Thought: {thought}...")
                             
-                            # Store potentially valid candidates
                             if results:
-                                candidates_found = results
+                                logger.info(f"   -> Found {len(results)} matches")
                                 query_logs.append(f"   -> Found {len(results)} matches")
-                                logger.info(f"   -> Found {len(results)} candidates")
+                                
+                                # --- ACCUMULATION LOGIC (RELAXED) ---
+                                # Add new unique candidates to our pool
+                                current_ids = {c['candidate_id'] for c in best_candidates_found}
+                                added_count = 0
+                                for r in results:
+                                    if r.get('candidate_id') and r['candidate_id'] not in current_ids:
+                                        best_candidates_found.append(r)
+                                        added_count += 1
+                                
+                                if added_count > 0:
+                                    logger.info(f"   -> Added {added_count} new candidates to pool (Total: {len(best_candidates_found)})")
+                                else:
+                                    logger.info("   -> No new unique candidates in this batch.")
+                                    
                             else:
-                                query_logs.append(f"   -> Found 0 matches")
-                                logger.info(f"   -> Found 0 candidates")
+                                logger.info(f"   -> 0 matches")
+                                query_logs.append(f"   -> 0 matches. Relaxing filters...")
                                 
                 else:
                     # 3. No tool call -> Final Answer
                     logger.info("🛑 Agent returned final response")
+                    data = self._extract_json(msg.content or "")
                     
-                    # Extract JSON
-                    data = self._extract_json(msg.content)
-                    
-                    if isinstance(data, dict) and "candidates" in data:
-                        # New Format
-                        final_cands = data["candidates"]
-                        final_reqs = data.get("requirements", requirements_found)
-                        logger.info(f"✅ Extracted {len(final_cands)} candidates and requirements")
+                    return AgentMatchResult(
+                        candidates=self._to_candidate_matches(best_candidates_found),
+                        extracted_criteria=data.get("requirements", requirements_found),
+                        vector_query=data.get("vector_query", project_description),
+                        query_logs=query_logs
+                    )
                         
-                        return AgentMatchResult(
-                            candidates=self._to_candidate_matches(final_cands),
-                            extracted_criteria=final_reqs,
-                            vector_query=data.get("vector_query"),
-                            query_logs=query_logs
-                        )
-                        
-                    elif isinstance(data, list):
-                        # Fallback to old list format
-                        logger.warning("Agent returned list format (fallback)")
-                        return AgentMatchResult(
-                            candidates=self._to_candidate_matches(data),
-                            extracted_criteria=requirements_found,
-                            vector_query=None, # Fallback doesn't have it
-                            query_logs=query_logs
-                        )
-                    
             except Exception as e:
                 logger.error(f"Agent loop error: {e}")
                 query_logs.append(f"Error: {str(e)}")
                 break
 
-        logger.warning("Agent loop finished. Returning best found candidates.")
+        logger.warning("Agent loop finished.")
         return AgentMatchResult(
-            candidates=self._to_candidate_matches(candidates_found),
+            candidates=self._to_candidate_matches(best_candidates_found),
             extracted_criteria=requirements_found,
             vector_query=None,
             query_logs=query_logs
         )
 
     def _search_candidates(self, min_score=0, max_score=100, tech_filter=None, domain_filter=None, readiness_level=None, limit=20):
-        """Helper to call SupabaseClient with lowercase normalization"""
-        
-        # Normalize
+        """Helper to call SupabaseClient with normalization"""
         if tech_filter:
             tech_filter = [t.lower() for t in tech_filter]
         if domain_filter:
-            # Handle list vs string just in case
-            if isinstance(domain_filter, str):
-                domain_filter = [domain_filter]
+            if isinstance(domain_filter, str): domain_filter = [domain_filter]
             domain_filter = [d.lower() for d in domain_filter]
             
         return self.db.search_candidates(
@@ -266,42 +274,29 @@ class CustomSQLAgent:
         )
 
     def _extract_json(self, text: str) -> Any:
-        """Robus JSON extraction from text"""
+        """Robust JSON extraction"""
+        if not text: return {}
         try:
-            # 1. Try passing whole text
             return json.loads(text)
         except:
             pass
-            
         try:
-            # 2. Try markdown block
-            import re
-            match = re.search(r'```json\s*(\{.*?\})\s*```', text, re.DOTALL) # Match dict
-            if match:
-                return json.loads(match.group(1))
-            
-            match_list = re.search(r'```json\s*(\[.*?\])\s*```', text, re.DOTALL) # Match list
-            if match_list:
-                return json.loads(match_list.group(1))
-            
-            # 3. Try finding { ... } or [ ... ]
-            match = re.search(r'\{.*?\}', text, re.DOTALL)
-            if match:
-                return json.loads(match.group())
-                
-            match_list = re.search(r'\[.*?\]', text, re.DOTALL)
-            if match_list:
-                return json.loads(match_list.group())
+            match = re.search(r'```json\s*(\{.*?\})\s*```', text, re.DOTALL)
+            if match: return json.loads(match.group(1))
+            match = re.search(r'\{.*\}', text, re.DOTALL)
+            if match: return json.loads(match.group(0))
         except:
             pass
-            
-        return []
+        return {}
 
     def _to_candidate_matches(self, results: List[Dict]) -> List[CandidateMatch]:
         matches = []
         for r in results:
             try:
-                # Handle cases where result is already a CandidateMatch (unlikely but safe)
+                # Validation: Skip candidates with missing ID
+                if not r.get('candidate_id'):
+                    continue
+
                 if isinstance(r, CandidateMatch):
                     matches.append(r)
                     continue
@@ -319,5 +314,5 @@ class CustomSQLAgent:
                     sql_score=float(r.get('vetted_score', 0))
                 ))
             except Exception as e:
-                logger.warning(f"Failed to convert result to CandidateMatch: {e}")
+                logger.warning(f"Skipping invalid candidate result: {e}")
         return matches

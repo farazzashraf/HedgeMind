@@ -2,6 +2,7 @@ import logging
 import os
 from pathlib import Path
 from logging.handlers import RotatingFileHandler
+import sys
 
 
 class IgnoreLogChangeDetectedFilter(logging.Filter):
@@ -62,7 +63,16 @@ def setup_logging(format: str = None):
 
     # Create handlers
     file_handler = RotatingFileHandler(resolved_path, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8")
-    console_handler = logging.StreamHandler()
+    
+    # FIX: Force stdout to UTF-8 on Windows to handle emojis like ✅
+    stream = sys.stdout
+    if sys.platform == "win32" and hasattr(stream, "reconfigure"):
+        try:
+            stream.reconfigure(encoding='utf-8')
+        except AttributeError:
+            pass
+    
+    console_handler = logging.StreamHandler(stream)
 
     # Set format for both handlers
     formatter = logging.Formatter(log_format)

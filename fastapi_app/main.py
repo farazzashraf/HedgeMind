@@ -53,7 +53,19 @@ sys.path.insert(0, str(parent_dir))
 
 # Local imports - these need parent directory in path
 # --- CONFIGURATION ---
-load_dotenv()
+# load_dotenv()
+
+logger = logging.getLogger(__name__)
+
+# Load environment variables from the project root
+from pathlib import Path
+dotenv_path = Path(__file__).parent.parent / ".env"
+if dotenv_path.exists():
+    load_dotenv(dotenv_path=dotenv_path, override=True)
+    logger.info(f"✅ Loaded environment from {dotenv_path}")
+else:
+    load_dotenv(override=True)  # Fallback to default search
+    logger.warning(f"⚠️ .env not found at {dotenv_path}, falling back to default search")
 
 # Paths
 BASE_DIR = Path(__file__).parent
@@ -924,45 +936,45 @@ async def get_assessment_result(assessment_id: str):
     }
 
 
-@app.post("/api/match_project")
-async def api_match_project(body: dict = Body(...)):
-    """Match a posted project to vetted candidates using the LangGraph agent."""
-    project_name = body.get("project_name", "")
-    description = body.get("project_description", "")
-    requirements = body.get("project_requirements", "")
-    skills = [s.strip() for s in requirements.splitlines() if s.strip()] or None
+# @app.post("/api/match_project")
+# async def api_match_project(body: dict = Body(...)):
+#     """Match a posted project to vetted candidates using the LangGraph agent."""
+#     project_name = body.get("project_name", "")
+#     description = body.get("project_description", "")
+#     requirements = body.get("project_requirements", "")
+#     skills = [s.strip() for s in requirements.splitlines() if s.strip()] or None
 
-    job_text = f"{project_name}\n\n{description}\n\nRequirements:\n{requirements}"
+#     job_text = f"{project_name}\n\n{description}\n\nRequirements:\n{requirements}"
 
-    min_vetted = int(body.get("min_vetted_score", 50))
-    top_k = int(body.get("top_k", 10))
-    qdrant_per_candidate = int(body.get("qdrant_per_candidate", 10))
+#     min_vetted = int(body.get("min_vetted_score", 50))
+#     top_k = int(body.get("top_k", 10))
+#     qdrant_per_candidate = int(body.get("qdrant_per_candidate", 10))
 
-    result = match_project(
-        job_text=job_text,
-        required_skills=skills,
-        min_vetted_score=min_vetted,
-        top_k=top_k,
-        qdrant_per_candidate=qdrant_per_candidate,
-    )
+#     result = match_project(
+#         job_text=job_text,
+#         required_skills=skills,
+#         min_vetted_score=min_vetted,
+#         top_k=top_k,
+#         qdrant_per_candidate=qdrant_per_candidate,
+#     )
 
-    return JSONResponse(content=result)
+#     return JSONResponse(content=result)
 
 
-@app.post("/api/jobs/shortlist")
-async def api_jobs_shortlist(body: dict = Body(...)):
-    """Compatibility endpoint: forward legacy /api/jobs/shortlist to match_project."""
-    # Accept common legacy keys used by older clients
-    payload = {
-        "project_name": body.get("project_name") or body.get("title") or body.get("job_title", ""),
-        "project_description": body.get("project_description") or body.get("description") or body.get("job_text", ""),
-        "project_requirements": body.get("project_requirements") or body.get("requirements") or body.get("tech_filter", ""),
-        "min_vetted_score": body.get("min_vetted_score") or (body.get("sql_constraints") or {}).get("min_score", 50),
-        "top_k": body.get("top_k", 10),
-        "qdrant_per_candidate": body.get("qdrant_per_candidate", 10),
-    }
+# @app.post("/api/jobs/shortlist")
+# async def api_jobs_shortlist(body: dict = Body(...)):
+#     """Compatibility endpoint: forward legacy /api/jobs/shortlist to match_project."""
+#     # Accept common legacy keys used by older clients
+#     payload = {
+#         "project_name": body.get("project_name") or body.get("title") or body.get("job_title", ""),
+#         "project_description": body.get("project_description") or body.get("description") or body.get("job_text", ""),
+#         "project_requirements": body.get("project_requirements") or body.get("requirements") or body.get("tech_filter", ""),
+#         "min_vetted_score": body.get("min_vetted_score") or (body.get("sql_constraints") or {}).get("min_score", 50),
+#         "top_k": body.get("top_k", 10),
+#         "qdrant_per_candidate": body.get("qdrant_per_candidate", 10),
+#     }
 
-    return await api_match_project(payload)
+#     return await api_match_project(payload)
 
 
 @app.get("/api/assessments/{assessment_id}/logs")

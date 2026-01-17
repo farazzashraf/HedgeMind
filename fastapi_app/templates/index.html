@@ -6,16 +6,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Vetted.ai | AI-Powered Graduate Assessment</title>
 
-    <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
 
-    <!-- Custom CSS -->
     <link rel="stylesheet" href="{{ url_for('static', path='/css/style.css') }}">
 
-    <!-- Font Awesome for icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 
-    <!-- Google Fonts -->
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
     <style>
@@ -27,7 +23,6 @@
 
 <body class="bg-gradient-to-br from-blue-50 via-white to-purple-50 min-h-screen">
 
-    <!-- Header -->
     <header class="bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 text-white shadow-lg">
         <div class="container mx-auto px-6 py-8">
             <div class="flex items-center justify-between">
@@ -49,13 +44,10 @@
         </div>
     </header>
 
-    <!-- Main Content -->
     <main class="container mx-auto px-6 py-12">
 
-        <!-- Assessment Form Card -->
         <div class="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-8">
 
-            <!-- Left Column - Input -->
             <div class="bg-white rounded-2xl shadow-xl p-8 border border-gray-100">
                 <div class="flex items-center mb-6">
                     <i class="fas fa-rocket text-3xl text-indigo-600 mr-4"></i>
@@ -72,6 +64,23 @@
                             placeholder="John Doe">
                     </div>
 
+                    <div>
+                        <label for="candidate_emails" class="block text-sm font-semibold text-gray-700 mb-2">
+                            <i class="fas fa-envelope mr-2"></i>Git Email Addresses
+                        </label>
+                        <div class="relative">
+                            <input type="text" id="candidate_emails"
+                                class="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition"
+                                placeholder="me@gmail.com, me@work.com (comma separated)">
+                            <div class="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none text-gray-400">
+                                <i class="fas fa-id-card"></i>
+                            </div>
+                        </div>
+                        <p class="mt-2 text-xs text-gray-500">
+                            <i class="fas fa-shield-alt mr-1"></i>
+                            Required for identity verification. We check if these emails authored the code.
+                        </p>
+                    </div>
                     <div>
                         <label for="repo_urls" class="block text-sm font-semibold text-gray-700 mb-2">
                             <i class="fab fa-github mr-2"></i>GitHub Repository URLs
@@ -100,14 +109,12 @@
                     </div>
                 </form>
 
-                <!-- Progress Section -->
                 <div id="progressSection" class="mt-8 hidden">
                     <div class="border-t border-gray-200 pt-6">
                         <h3 class="text-lg font-bold text-gray-800 mb-4">
                             <i class="fas fa-chart-bar mr-2"></i>Assessment Progress
                         </h3>
 
-                        <!-- Progress Bar -->
                         <div class="mb-6">
                             <div class="flex justify-between text-sm text-gray-600 mb-2">
                                 <span>Progress</span>
@@ -120,7 +127,6 @@
                             </div>
                         </div>
 
-                        <!-- Metrics Grid -->
                         <div class="grid grid-cols-2 gap-4 mb-6">
                             <div
                                 class="bg-gradient-to-br from-blue-50 to-blue-100 rounded-lg p-4 text-center border border-blue-200">
@@ -144,7 +150,6 @@
                             </div>
                         </div>
 
-                        <!-- Phase Timeline -->
                         <div class="space-y-2">
                             <p class="text-sm font-semibold text-gray-700 mb-3">Agent Pipeline</p>
                             <div id="phaseTimeline" class="space-y-2">
@@ -182,7 +187,6 @@
                 </div>
             </div>
 
-            <!-- Right Column - Logs -->
             <div class="bg-white rounded-2xl shadow-xl p-8 border border-gray-100">
                 <div class="flex items-center mb-6">
                     <i class="fas fa-terminal text-3xl text-green-600 mr-4"></i>
@@ -197,134 +201,59 @@
             </div>
         </div>
 
-        <!-- Results Section -->
         <div id="resultsSection" class="max-w-7xl mx-auto mt-12 hidden">
-
-            <!-- Success Banner -->
             <div
                 class="bg-gradient-to-r from-green-500 to-emerald-600 text-white rounded-2xl p-8 text-center shadow-xl mb-8">
                 <i class="fas fa-check-circle text-6xl mb-4"></i>
                 <h2 class="text-3xl font-bold mb-2">Assessment Complete!</h2>
                 <p class="text-green-100 text-lg">All projects have been analyzed successfully</p>
             </div>
-
-            <!-- Tabs -->
+            
             <div class="bg-white rounded-2xl shadow-xl overflow-hidden border border-gray-100">
                 <div class="flex border-b border-gray-200 bg-gray-50">
-                    <button class="tab-btn active" data-tab="profile">
-                        <i class="fas fa-user mr-2"></i>Profile
-                    </button>
-                    <button class="tab-btn" data-tab="reports">
-                        <i class="fas fa-file-medical-alt mr-2"></i>Reports
-                    </button>
-                    <button class="tab-btn" data-tab="data">
-                        <i class="fas fa-database mr-2"></i>Data
-                    </button>
-                    <button class="tab-btn" data-tab="projects">
-                        <i class="fas fa-folder-open mr-2"></i>Projects
-                    </button>
-                    <button class="tab-btn" data-tab="export">
-                        <i class="fas fa-download mr-2"></i>Export
-                    </button>
+                    <button class="tab-btn active" data-tab="profile"><i class="fas fa-user mr-2"></i>Profile</button>
+                    <button class="tab-btn" data-tab="reports"><i class="fas fa-file-medical-alt mr-2"></i>Reports</button>
+                    <button class="tab-btn" data-tab="data"><i class="fas fa-database mr-2"></i>Data</button>
+                    <button class="tab-btn" data-tab="projects"><i class="fas fa-folder-open mr-2"></i>Projects</button>
+                    <button class="tab-btn" data-tab="export"><i class="fas fa-download mr-2"></i>Export</button>
                 </div>
-
-                <!-- Tab Content -->
+                
                 <div class="p-8">
-                    <!-- Profile Tab -->
                     <div class="tab-content active" id="tabProfile">
-                        <h3 class="text-2xl font-bold text-gray-800 mb-6">
-                            <i class="fas fa-user-circle mr-3 text-indigo-600"></i>Professional Narrative
-                        </h3>
-                        <div id="biographyText"
-                            class="prose prose-lg max-w-none text-gray-700 leading-relaxed whitespace-pre-wrap"></div>
+                        <h3 class="text-2xl font-bold text-gray-800 mb-6"><i class="fas fa-user-circle mr-3 text-indigo-600"></i>Professional Narrative</h3>
+                        <div id="biographyText" class="prose prose-lg max-w-none text-gray-700 leading-relaxed whitespace-pre-wrap"></div>
                     </div>
-
-                    <!-- Reports Tab (Agent 4) -->
                     <div class="tab-content hidden" id="tabReports">
-                        <h3 class="text-2xl font-bold text-gray-800 mb-6">
-                            <i class="fas fa-file-medical-alt mr-3 text-indigo-600"></i>Assessment Reports (Agent 4 -
-                            Reporter)
-                        </h3>
+                        <h3 class="text-2xl font-bold text-gray-800 mb-6"><i class="fas fa-file-medical-alt mr-3 text-indigo-600"></i>Assessment Reports</h3>
                         <div id="reportsContainer" class="space-y-6"></div>
                     </div>
-
-                    <!-- Data Tab -->
                     <div class="tab-content hidden" id="tabData">
-                        <h3 class="text-2xl font-bold text-gray-800 mb-6">
-                            <i class="fas fa-database mr-3 text-indigo-600"></i>Structured Data
-                        </h3>
-
+                        <h3 class="text-2xl font-bold text-gray-800 mb-6"><i class="fas fa-database mr-3 text-indigo-600"></i>Structured Data</h3>
                         <div class="space-y-6">
-                            <div>
-                                <h4 class="text-lg font-semibold text-gray-700 mb-3">
-                                    <i class="fas fa-tools mr-2"></i>Tech Stack
-                                </h4>
-                                <div id="techStack" class="flex flex-wrap gap-2"></div>
-                            </div>
-
-                            <div>
-                                <h4 class="text-lg font-semibold text-gray-700 mb-3">
-                                    <i class="fas fa-layer-group mr-2"></i>Frameworks
-                                </h4>
-                                <div id="frameworks" class="flex flex-wrap gap-2"></div>
-                            </div>
-                        </div>
-
-                        <div>
-                            <h4 class="text-lg font-semibold text-gray-700 mb-3">
-                                <i class="fas fa-star mr-2"></i>Key Strengths
-                            </h4>
-                            <ul id="strengths" class="list-disc list-inside space-y-2 text-gray-700"></ul>
-                        </div>
-
-                        <div>
-                            <h4 class="text-lg font-semibold text-gray-700 mb-3">
-                                <i class="fas fa-chart-line mr-2"></i>Growth Areas
-                            </h4>
-                            <ul id="growthAreas" class="list-disc list-inside space-y-2 text-gray-700"></ul>
+                            <div><h4 class="text-lg font-semibold text-gray-700 mb-3">Tech Stack</h4><div id="techStack" class="flex flex-wrap gap-2"></div></div>
+                            <div><h4 class="text-lg font-semibold text-gray-700 mb-3">Frameworks</h4><div id="frameworks" class="flex flex-wrap gap-2"></div></div>
+                            <div><h4 class="text-lg font-semibold text-gray-700 mb-3">Key Strengths</h4><ul id="strengths" class="list-disc list-inside space-y-2 text-gray-700"></ul></div>
+                            <div><h4 class="text-lg font-semibold text-gray-700 mb-3">Growth Areas</h4><ul id="growthAreas" class="list-disc list-inside space-y-2 text-gray-700"></ul></div>
                         </div>
                     </div>
-                </div>
-
-                <!-- Projects Tab -->
-                <div class="tab-content hidden" id="tabProjects">
-                    <h3 class="text-2xl font-bold text-gray-800 mb-6">
-                        <i class="fas fa-folder-open mr-3 text-indigo-600"></i>Project Analysis
-                    </h3>
-                    <div id="projectsContainer" class="space-y-6"></div>
-                </div>
-
-                <!-- Export Tab -->
-                <div class="tab-content hidden" id="tabExport">
-                    <h3 class="text-2xl font-bold text-gray-800 mb-6">
-                        <i class="fas fa-download mr-3 text-indigo-600"></i>Download Results
-                    </h3>
-
-                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        <button onclick="downloadJSON()" class="download-btn">
-                            <i class="fas fa-file-code text-4xl mb-3"></i>
-                            <h4 class="font-bold mb-1">JSON Package</h4>
-                            <p class="text-sm">Complete data export</p>
-                        </button>
-                        <button onclick="downloadMarkdown()" class="download-btn">
-                            <i class="fas fa-file-alt text-4xl mb-3"></i>
-                            <h4 class="font-bold mb-1">Markdown Report</h4>
-                            <p class="text-sm">Formatted document</p>
-                        </button>
-                        <button onclick="downloadLogs()" class="download-btn">
-                            <i class="fas fa-list text-4xl mb-3"></i>
-                            <h4 class="font-bold mb-1">Processing Logs</h4>
-                            <p class="text-sm">Execution details</p>
-                        </button>
+                    <div class="tab-content hidden" id="tabProjects">
+                        <h3 class="text-2xl font-bold text-gray-800 mb-6"><i class="fas fa-folder-open mr-3 text-indigo-600"></i>Project Analysis</h3>
+                        <div id="projectsContainer" class="space-y-6"></div>
+                    </div>
+                    <div class="tab-content hidden" id="tabExport">
+                        <h3 class="text-2xl font-bold text-gray-800 mb-6"><i class="fas fa-download mr-3 text-indigo-600"></i>Download Results</h3>
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <button onclick="downloadJSON()" class="download-btn"><i class="fas fa-file-code text-4xl mb-3"></i><h4>JSON Package</h4></button>
+                            <button onclick="downloadMarkdown()" class="download-btn"><i class="fas fa-file-alt text-4xl mb-3"></i><h4>Markdown Report</h4></button>
+                            <button onclick="downloadLogs()" class="download-btn"><i class="fas fa-list text-4xl mb-3"></i><h4>Processing Logs</h4></button>
+                        </div>
                     </div>
                 </div>
             </div>
         </div>
-        </div>
 
     </main>
 
-    <!-- Footer -->
     <footer class="bg-gray-800 text-white py-8 mt-20">
         <div class="container mx-auto px-6 text-center">
             <p class="text-gray-400">
@@ -334,9 +263,7 @@
         </div>
     </footer>
 
-    <!-- JavaScript -->
     <script src="{{ url_for('static', path='/js/main.js') }}"></script>
 
 </body>
-
 </html>
