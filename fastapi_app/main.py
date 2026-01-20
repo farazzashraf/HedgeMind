@@ -44,6 +44,7 @@ import sys
 from pathlib import Path
 import importlib.util
 from fastapi import Body
+from urllib.parse import urlparse
 parent_dir = Path(__file__).parent.parent
 sys.path.insert(0, str(parent_dir))
 
@@ -328,6 +329,8 @@ class AssessmentRequest(BaseModel):
     )
     candidate_name: Optional[str] = Field(
         None, description="Optional candidate name")
+    candidate_emails: List[str] = Field(
+        ..., description="List of candidate emails for authenticity verification")
 
 
 class AssessmentStatus(BaseModel):
@@ -447,7 +450,7 @@ async def broadcast_to_websockets(assessment_id: str, data: dict):
             websocket_connections[assessment_id].remove(ws)
 
 
-async def run_assessment(assessment_id: str, repo_urls: List[str]):
+async def run_assessment(assessment_id: str, repo_urls: List[str], candidate_emails: List[str]):
     """Background task to run the assessment pipeline."""
     try:
         assessments[assessment_id]["status"] = "running"
@@ -502,10 +505,17 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
         if is_stopped():
             add_log(assessment_id, "⛔ Assessment stopped by user", "warning")
             return
+        
+        import uuid
+        
+        unique_suffix = str(uuid.uuid4())[:8]
+        real_candidate_id = f"candidate_{unique_suffix}"
+        
+        logger.info(f"👤 Generated New Candidate ID: {real_candidate_id}")
 
         # Initialize state
         state = CandidateAssessmentState(
-            candidate_id=f"candidate_{int(time.time())}",
+            candidate_id=real_candidate_id,
             repo_urls=repo_urls,
             current_phase="ingestion",
         )
@@ -543,26 +553,46 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
                 "GOOGLE_API_KEY", "dummy")
 
             # Generate a unique numeric project_id for this repo (timestamp + index)
-            project_id = f"project_{int(time.time() * 1000)}_{idx}"
+            parsed_path = urlparse(repo_url).path.strip("/").split("/")
+            if len(parsed_path) >= 2:
+                project_id = f"{parsed_path[0]}_{parsed_path[1]}" # e.g. farazzashraf_ecommerce
+            else:
+                project_id = f"project_{int(time.time())}_{idx}" # Fallback
+            
+            logger.info(f"📂 Project ID set to: {project_id}")
 
             # Run blocking ingestion in a thread to avoid blocking the event loop
             # prepare_database signature: (repo_url_or_path, repo_type, access_token, embedder_type, is_ollama_embedder,
             # excluded_dirs, excluded_files, included_dirs, included_files, candidate_id, project_id, store_to_qdrant)
+            # docs = await asyncio.to_thread(
+            #     db.prepare_database,
+            #     repo_url,
+            #     "github",
+            #     None,
+            #     "google",
+            #     None,
+            #     None,
+            #     None,
+            #     None,
+            #     None,
+            #     state.candidate_id,
+            #     project_id,
+            #     True,
+            #     assessment_id,
+            # )
+
+            # 2. CALL DATABASE (Use Keyword Arguments for safety!)
             docs = await asyncio.to_thread(
                 db.prepare_database,
-                repo_url,
-                "github",
-                None,
-                "google",
-                None,
-                None,
-                None,
-                None,
-                None,
-                state.candidate_id,
-                project_id,
-                True,
-                assessment_id,
+                repo_url_or_path=repo_url,
+                repo_type="github",
+                access_token=None,
+                embedder_type="google",
+                candidate_id=state.candidate_id,  # ✅ Passing correct candidate ID
+                project_id=project_id,            # ✅ Passing correct project ID
+                store_to_qdrant=True,
+                assessment_id=assessment_id,
+                candidate_emails=candidate_emails    # ✅ Enforce authenticity check
             )
 
             duration = time.time() - start_time
@@ -579,8 +609,19 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
             )
 
             # Initialize project state using the unique project_id
+            # project_state = ProjectAnalysisState(
+            #     project_id=project_id, repo_url=repo_url, docs=docs
+            # )
+
+            # 3. FIX AGENT STATE: Pass candidate_id in metadata
             project_state = ProjectAnalysisState(
-                project_id=project_id, repo_url=repo_url, docs=docs
+                project_id=project_id, 
+                repo_url=repo_url, 
+                docs=docs,
+                # 👇 THIS WAS MISSING! The agent needs this to search the DB.
+                metadata={
+                    "candidate_id": state.candidate_id 
+                }
             )
 
             # Agent phases
@@ -771,6 +812,8 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
 
         persistence_status = state.metadata.get(
             "persistence_status", "unknown")
+        persistence_errors = state.metadata.get("persistence_errors", [])
+        
         if persistence_status == "success":
             add_log(
                 assessment_id,
@@ -778,10 +821,24 @@ async def run_assessment(assessment_id: str, repo_urls: List[str]):
                 "success",
                 "Persistence",
             )
+        elif persistence_status == "partial":
+            add_log(
+                assessment_id,
+                f"⚠️ Partial save in {duration:.1f}s - Errors: {', '.join(persistence_errors)}",
+                "warning",
+                "Persistence",
+            )
+        elif persistence_status == "skipped":
+            add_log(
+                assessment_id,
+                "⚠️ Persistence skipped - database not available",
+                "warning",
+                "Persistence",
+            )
         else:
             add_log(
                 assessment_id,
-                f"⚠️ Persistence completed with status: {persistence_status}",
+                f"⚠️ Persistence failed: {', '.join(persistence_errors) if persistence_errors else persistence_status}",
                 "warning",
                 "Persistence",
             )
@@ -876,7 +933,7 @@ async def create_assessment(request: AssessmentRequest):
     # Create per-assessment lock and start background task (tracked)
     assessment_locks[assessment_id] = asyncio.Lock()
     task = asyncio.create_task(run_assessment(
-        assessment_id, request.repo_urls))
+        assessment_id, request.repo_urls, request.candidate_emails))
     tasks[assessment_id] = task
 
     return {"assessment_id": assessment_id, "message": "Assessment started"}

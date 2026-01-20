@@ -7,7 +7,7 @@
 
 -- Drop old tables if migrating
 -- DROP TABLE IF EXISTS red_flags, growth_areas, primary_strengths, best_for_projects, 
---                      freelance_opportunities, domains, frameworks, tech_stack, projects, candidates CASCADE;
+--      freelance_opportunities, domains, frameworks, tech_stack, projects, candidates CASCADE;
 -- DROP TYPE IF EXISTS readiness_level, supervision_level, portfolio_quality, complexity_level, independence_level CASCADE;
 
 -- ============================================================================

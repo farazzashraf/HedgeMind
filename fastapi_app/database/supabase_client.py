@@ -34,6 +34,35 @@ class SupabaseClient:
             self.supabase_url, self.supabase_key)
         logger.info("Supabase client initialized")
 
+    # Inside SupabaseClient class...
+
+    def execute_query(self, query: str) -> List[Dict[str, Any]]:
+        """
+        Executes a raw SQL query safely via the 'exec_sql' RPC.
+        Enforces Read-Only logic.
+        """
+        # 1. Python-side Guardrail (Basic check)
+        query = query.strip().rstrip(';')
+        query_lower = query.lower()
+        if not query_lower.startswith("select") and not query_lower.startswith("with"):
+             raise ValueError("Security Alert: Agent attempted a non-SELECT query.")
+
+        try:
+            # 2. Call the Secure RPC
+            # We pass the raw query; the SQL function handles the json wrapping
+            response = self.client.rpc('exec_sql', {'query': query}).execute()
+            
+            # 3. Handle Empty Results
+            if not response.data:
+                return []
+                
+            return response.data
+
+        except Exception as e:
+            # Propagate error so Agent knows it failed
+            logger.error(f"SQL Execution Failed: {e}")
+            raise Exception(f"Database returned error: {str(e)}")
+
     # =========================================================================
     # CANDIDATE OPERATIONS
     # =========================================================================

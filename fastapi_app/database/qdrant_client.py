@@ -1105,6 +1105,70 @@ class QdrantVectorDB:
             for hit in results.points
         ]
 
+    # =========================================================================
+    # UNIFIED PROFILE STORAGE (Combined candidate data in one collection)
+    # =========================================================================
+    
+    def store_unified_profile(
+        self,
+        candidate_id: str,
+        content_type: str,
+        text: str,
+        embedding: List[float],
+        project_id: Optional[str] = None,
+        tech_stack: Optional[List[str]] = None,
+        domains: Optional[List[str]] = None,
+        vetted_score: Optional[int] = None,
+        readiness_level: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None
+    ) -> str:
+        """
+        Store a unified profile entry for a candidate.
+        This collection combines all candidate data types for unified search.
+        
+        Args:
+            candidate_id: Candidate identifier
+            content_type: One of: biography, blueprint, evidence, report, skills
+            text: The content text
+            embedding: Vector embedding
+            project_id: Project ID (for project-level content)
+            tech_stack: List of technologies
+            domains: Industry domains
+            vetted_score: Overall candidate score
+            readiness_level: Readiness level enum
+            metadata: Additional metadata
+            
+        Returns:
+            Point ID
+        """
+        point_id = str(uuid4())
+        
+        payload = {
+            "candidate_id": candidate_id,
+            "content_type": content_type,
+            "text": text,
+            "project_id": project_id,
+            "tech_stack": tech_stack or [],
+            "domains": domains or [],
+            "vetted_score": vetted_score,
+            "readiness_level": readiness_level,
+            **(metadata or {})
+        }
+        
+        self.client.upsert(
+            collection_name=COLLECTION_UNIFIED,
+            points=[
+                PointStruct(
+                    id=point_id,
+                    vector=embedding,
+                    payload=payload
+                )
+            ]
+        )
+        
+        logger.info(f"Stored unified profile ({content_type}) for candidate: {candidate_id}")
+        return point_id
+
     def get_candidate_unified_profile(
         self,
         candidate_id: str,

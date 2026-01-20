@@ -1,4 +1,5 @@
 import os
+import asyncio
 import logging
 import json
 import re
@@ -83,20 +84,51 @@ class ReasoningAgent:
     async def advocate_node(self, state: ReasoningState):
         c = state['candidate']
         brief = c.brief
-        
+
+        # Collect vector-derived evidence if present
+        vector_evidence_lines = []
+        try:
+            if getattr(c, 'vector_highlights', None):
+                for coll, txt in c.vector_highlights.items():
+                    vector_evidence_lines.append(f"[{coll}]: {txt[:250]}")
+            # LLM-driven justification produced by vector controller
+            if getattr(c, 'best_match_text', None):
+                vector_evidence_lines.append(f"LLM justification: {c.best_match_text[:300]}")
+            # If the vector stage exposed an llm confidence
+            if c.vector_highlights and isinstance(c.vector_highlights, dict) and c.vector_highlights.get('llm_confidence'):
+                vector_evidence_lines.append(f"LLM confidence: {c.vector_highlights.get('llm_confidence')}")
+        except Exception:
+            vector_evidence_lines = []
+
+        categorization = None
+        try:
+            categorization = c.reasoning_debate.get('categorization') if getattr(c, 'reasoning_debate', None) else None
+        except Exception:
+            categorization = None
+
         # Prompt optimized for Reasoning Models
         prompt = f"""
-        Role: Advocate.
-        Goal: Argue why Candidate {c.candidate_id} is the BEST choice.
-        
-        Project: {state['project_description']}
-        
-        Evidence:
-        - Tech: {', '.join(brief.tech_alignment) if brief else 'N/A'}
-        - Highlights: {', '.join(brief.evidence_highlights) if brief else 'N/A'}
-        
-        Output: A compelling 1-paragraph technical argument.
-        """
+Role: Advocate.
+Goal: Argue why Candidate {c.candidate_id} is the BEST choice for the Project.
+
+CRITICAL RULES:
+1. STRICTLY adhere to the Project Description provided below.
+2. DO NOT invent new project requirements to fit the candidate's skills. 
+3. If the candidate offers a skill (like AI) that is NOT in the job description, frame it as a "Bonus Value-Add," not a "Requirement."
+4. If they lack core skills (e.g., missing Django), admit the gap but argue their aptitude compensates for it.
+
+Project: {state['project_description']}
+
+Summary Evidence:
+ - Tech Stack: {', '.join(getattr(c, 'tech_stack', []) or [])}
+ - Vector Score: {getattr(c, 'vector_score', 'N/A')}
+ - SQL/Vetted Score: {getattr(c, 'vetted_score', 'N/A')}
+ - Categorization: {categorization}
+ - Highlights:\n{('\n'.join(vector_evidence_lines)) if vector_evidence_lines else 'No vector highlights.'}
+ - Brief Evidence (LLM-generated): {', '.join(brief.evidence_highlights) if brief else 'N/A'}
+
+Output: A compelling 1-paragraph technical argument.
+"""
         response = await self.client.chat.completions.create(
             model=self.model, messages=[{"role": "user", "content": prompt}]
         )
@@ -108,44 +140,80 @@ class ReasoningAgent:
             if thinking:
                 logger.info(f"🧠 DeepSeek Thinking: {thinking[0][:150]}...") # Log snippet
         content = self._clean_thought_tags(raw_content)
+        # Log the advocate's produced argument for observability
+        try:
+            logger.info(f"Advocate for {c.candidate_id}: {content[:500]}")
+        except Exception:
+            pass
         return {"advocate_output": content}
 
 
     async def critic_node(self, state: ReasoningState):
         c = state['candidate']
         brief = c.brief
+        # Include vector evidence and brief potential challenges
+        vector_evidence = ''
+        try:
+            if getattr(c, 'vector_highlights', None):
+                for coll, txt in c.vector_highlights.items():
+                    vector_evidence += f"- [{coll}] {txt[:200]}\n"
+        except Exception:
+            vector_evidence = ''
+
         prompt = f"""
-        Role: Critic.
-        Goal: Argue why Candidate {c.candidate_id} might FAIL.
-        
-        Project: {state['project_description']}
-        
-        Risks/Gaps:
-        - {', '.join(brief.potential_challenges) if brief else 'N/A'}
-        
-        Output: A sharp 1-paragraph risk assessment.
-        """
+Role: Critic.
+Goal: Argue why Candidate {c.candidate_id} might FAIL.
+
+Project: {state['project_description']}
+
+Evidence Summary:\n{vector_evidence}
+
+Risks/Gaps:
+ - {', '.join(brief.potential_challenges) if brief else 'N/A'}
+
+Output: A sharp 1-paragraph risk assessment.
+"""
         response = await self.client.chat.completions.create(
             model=self.model, messages=[{"role": "user", "content": prompt}]
         )
         content = self._clean_thought_tags(response.choices[0].message.content)
+        # Log the critic's produced argument
+        try:
+            logger.info(f"Critic for {c.candidate_id}: {content[:500]}")
+        except Exception:
+            pass
         return {"critic_output": content}
 
     async def judge_node(self, state: ReasoningState):
+        # Include additional candidate-level context for judge
+        c = state['candidate']
+        vector_ctx = ''
+        try:
+            if getattr(c, 'vector_highlights', None):
+                for k, v in c.vector_highlights.items():
+                    vector_ctx += f"[{k}]: {v[:200]}\n"
+        except Exception:
+            vector_ctx = ''
+
         prompt = f"""
-        Role: Final Judge.
-        Task: Evaluate the debate and make a hiring decision.
-        
-        Advocate's Case: {state['advocate_output']}
-        Critic's Case: {state['critic_output']}
-        
-        Return JSON ONLY:
-        {{
-            "score": <0-100 integer>,
-            "decision": "KEEP" or "DISCARD",
-            "reasoning": "<1 sentence verdict>"
-        }}
-        """
+Role: Final Judge.
+Task: Evaluate the debate and make a hiring decision.
+
+Advocate's Case: {state['advocate_output']}
+Critic's Case: {state['critic_output']}
+
+Candidate Context:
+ - Vector Score: {getattr(c, 'vector_score', 'N/A')}
+ - SQL/Vetted Score: {getattr(c, 'vetted_score', 'N/A')}
+ - Candidate Highlights:\n{vector_ctx}
+
+Return JSON ONLY:
+{{
+    "score": <0-100 integer>,
+    "decision": "KEEP" or "DISCARD",
+    "reasoning": "<sentence verdict>"
+}}
+"""
         try:
             response = await self.client.chat.completions.create(
                 model=self.model, 
@@ -154,6 +222,13 @@ class ReasoningAgent:
             )
             content = self._clean_thought_tags(response.choices[0].message.content)
             data = json.loads(content)
+            # Log judge decision for traceability
+            try:
+                logger.info(
+                    f"Judge for {c.candidate_id}: decision={data.get('decision')}, score={data.get('score')}, reasoning={str(data.get('reasoning'))[:300]}"
+                )
+            except Exception:
+                pass
             return {"judge_decision": data["decision"], "judge_score": data["score"], "judge_reasoning": data["reasoning"]}
         except Exception as e:
             logger.warning(f"Judge JSON parse failed: {e}")
@@ -170,6 +245,15 @@ class ReasoningAgent:
         }
         
         final_state = await self._graph.ainvoke(initial_state)
+        # Log final debate summary
+        try:
+            logger.info(
+                f"Reasoning summary for {candidate.candidate_id}: judge_score={final_state.get('judge_score')}, "
+                f"decision={final_state.get('judge_decision')}, advocate={str(final_state.get('advocate_output'))[:300]}, "
+                f"critic={str(final_state.get('critic_output'))[:300]}"
+            )
+        except Exception:
+            pass
         
         candidate.combined_score = (candidate.combined_score + final_state["judge_score"]) / 2
         candidate.best_match_text = f"VERDICT: {final_state['judge_reasoning']}"
@@ -179,3 +263,36 @@ class ReasoningAgent:
             "judge": final_state.get("judge_reasoning")
         }
         return candidate
+
+    async def select_top_k(
+        self,
+        candidates: list[CandidateMatch],
+        project_description: str,
+        k: int = 5,
+        concurrency: int = 2
+    ) -> list[CandidateMatch]:
+        """
+        Evaluate candidates using the debate graph and return the top-k candidates.
+
+        This runs `evaluate_candidate` concurrently with a semaphore limit and
+        returns the top-k by `combined_score` after evaluation.
+        """
+        if not candidates:
+            return []
+
+        semaphore = asyncio.Semaphore(concurrency)
+
+        async def worker(c):
+            async with semaphore:
+                return await self.evaluate_candidate(c, project_description)
+
+        tasks = [worker(c) for c in candidates]
+        evaluated = await asyncio.gather(*tasks)
+
+        # Filter out None
+        evaluated = [e for e in evaluated if e]
+
+        # Sort by combined_score descending
+        evaluated.sort(key=lambda x: x.combined_score or 0, reverse=True)
+
+        return evaluated[:k]

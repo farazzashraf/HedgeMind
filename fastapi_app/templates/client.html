@@ -432,7 +432,7 @@
                             </span>`;
                     });
 
-                    document.getElementById('reqDomains').innerText = req.domains.join(', ') || 'General';
+                    document.getElementById('reqDomains').innerText = (req.domains || []).join(', ') || 'General';
                     document.getElementById('reqComplexity').innerText = req.complexity || 'Unknown';
                     document.getElementById('requirementsCard').classList.remove('hidden');
                 }
@@ -484,8 +484,8 @@
 
                                         <!-- Tags -->
                                         <div class="flex flex-wrap gap-1.5 mb-3">
-                                            ${match.tech_stack.slice(0, 5).map(t => `<span class="text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-400">${t}</span>`).join('')}
-                                            ${match.tech_stack.length > 5 ? `<span class="text-xs px-1 text-slate-500">+${match.tech_stack.length - 5}</span>` : ''}
+                                            ${(match.tech_stack || []).slice(0, 5).map(t => `<span class="text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-400">${t}</span>`).join('')}
+                                            ${(match.tech_stack || []).length > 5 ? `<span class="text-xs px-1 text-slate-500">+${(match.tech_stack || []).length - 5}</span>` : ''}
                                         </div>
 
                                         <!-- Rationale -->

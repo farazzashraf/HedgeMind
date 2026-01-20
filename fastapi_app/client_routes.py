@@ -6,9 +6,10 @@ from pydantic import BaseModel
 
 from matching.custom_sql_agent import CustomSQLAgent
 from matching.models import CandidateMatch
-from matching.vector_search import VectorSearch
+from matching.vector_search import VectorSearch, search
 from matching.synthesis_agent import SynthesisAgent
 from matching.reasoning_agent import ReasoningAgent
+from matching.categorizer import categorize_candidates
 
 logger = logging.getLogger(__name__)
 
@@ -80,14 +81,18 @@ async def match_candidates(request: ProjectMatchRequest):
         try:
             candidate_ids = [c.candidate_id for c in sql_candidates]
             v_query = agent_result.vector_query or request.description
-            
-            vector_matches = vector.search_similar_projects(
+
+            # Use unified async search API in 'controlled' mode (LLM-driven)
+            vector_matches = await search(
                 project_description=v_query,
                 candidate_ids=candidate_ids,
-                top_k=7  # Reduced from 10 to 7 to save tokens
+                top_k=7,
+                mode='controlled',
+                max_iters=3,
+                min_confidence=0.75
             )
-            
-            # Hydrate matches
+
+            # Hydrate matches back into CandidateMatch objects
             sql_lookup = {c.candidate_id: c for c in sql_candidates}
             for vm in vector_matches:
                 if vm.candidate_id in sql_lookup:
@@ -97,7 +102,7 @@ async def match_candidates(request: ProjectMatchRequest):
                     orig.best_match_text = vm.best_match_text
                     orig.vector_highlights = vm.highlights
                     pipeline_candidates.append(orig)
-            
+
             steps.append({"step": "vector", "status": "complete", "message": f"Ranked {len(pipeline_candidates)} candidates"})
         except Exception as e:
             logger.error(f"Vector search failed: {e}")
@@ -106,40 +111,36 @@ async def match_candidates(request: ProjectMatchRequest):
     else:
         pipeline_candidates = sql_candidates[:7]
 
-    # --- STAGE 3: SYNTHESIS ---
-    steps.append({"step": "synthesis", "status": "running", "message": "Synthesis Agent generating briefs..."})
-    synthesis = get_synthesis_agent()
-    
-    # Throttled Synthesis (Batch of 3)
-    if pipeline_candidates:
-        # We process in chunks to avoid Rate Limits
-        chunk_size = 3
-        for i in range(0, len(pipeline_candidates), chunk_size):
-            chunk = pipeline_candidates[i:i + chunk_size]
-            await synthesis.synthesize_batch(chunk, request.description)
-            
-    steps.append({"step": "synthesis", "status": "complete", "message": "Briefs generated"})
+    # --- STAGE 3: CATEGORIZATION ---
+    steps.append({"step": "categorization", "status": "running", "message": "Categorizer tagging and scoring candidates..."})
+    try:
+        pipeline_candidates = categorize_candidates(pipeline_candidates, requirements)
+        steps.append({"step": "categorization", "status": "complete", "message": "Candidates categorized"})
+    except Exception as e:
+        logger.error(f"Categorization failed: {e}")
+        steps.append({"step": "categorization", "status": "error", "message": "Categorization failed"})
 
     # --- STAGE 4: REASONING ---
     steps.append({"step": "reasoning", "status": "running", "message": "Reasoning Agent (Board) debating..."})
     reasoning = get_reasoning_agent()
-    
-    # THROTTLING: Use Semaphore to limit concurrent debates
-    semaphore = asyncio.Semaphore(2)  # Run max 2 debates at once (safe for free tier)
 
-    async def throttled_evaluate(cand):
-        async with semaphore:
-            return await reasoning.evaluate_candidate(cand, request.description)
-
+    # Use ReasoningAgent to evaluate candidates and select top-K
+    final_matches = []
     if pipeline_candidates:
-        reasoning_tasks = [throttled_evaluate(c) for c in pipeline_candidates]
-        evaluated_candidates = await asyncio.gather(*reasoning_tasks)
-        
-        # Sort
-        evaluated_candidates.sort(key=lambda x: x.combined_score, reverse=True)
-        
-        final_matches = []
-        for evaluated in evaluated_candidates:
+        # ReasoningAgent.select_top_k will evaluate and return top-5
+        selected = await reasoning.select_top_k(pipeline_candidates, request.description, k=5, concurrency=2)
+
+        # --- STAGE 5: SYNTHESIS (generate final briefs only for top candidates) ---
+        steps.append({"step": "synthesis", "status": "running", "message": "Synthesis Agent generating final reports for top candidates..."})
+        synthesis = get_synthesis_agent()
+        if selected:
+            chunk_size = 3
+            for i in range(0, len(selected), chunk_size):
+                chunk = selected[i:i + chunk_size]
+                await synthesis.synthesize_batch(chunk, request.description)
+        steps.append({"step": "synthesis", "status": "complete", "message": "Final reports generated"})
+
+        for evaluated in selected:
             if not evaluated: continue
             match_data = {
                 "candidate_id": evaluated.candidate_id,
