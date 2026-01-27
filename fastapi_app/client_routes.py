@@ -164,3 +164,54 @@ async def match_candidates(request: ProjectMatchRequest):
         "matches": final_matches,
         "pipeline_logs": steps
     }
+
+@router.post("/jobs/{job_id}/extract-requirements")
+async def extract_job_requirements_endpoint(job_id: str):
+    """
+    Background task to extract requirements from a job posting 
+    and update the job record with structured data.
+    """
+    from database.supabase_client import SupabaseClient
+    
+    # Initialize connection
+    agent = get_sql_agent()
+    db = SupabaseClient()
+    
+    # 1. Fetch Job Details
+    try:
+        # 🚨 FIX: Changed db.supabase -> db.client
+        job_data = db.client.from_("jobs").select("title, description").eq("id", job_id).single().execute()
+        
+        if not job_data.data:
+            return {"status": "error", "message": "Job not found"}
+            
+        job = job_data.data
+        
+        # 2. Run Extraction via LLM
+        logger.info(f"🧠 Extracting requirements for job {job_id}...")
+        extracted = agent.extract_requirements(job["description"], job["title"])
+        
+        # 3. Update Job Record
+        update_data = {
+            "required_skills": extracted["required_skills"],
+            "required_domains": extracted["required_domains"],
+            "seniority_level": extracted["seniority_level"],
+            "ai_extraction_status": "completed",
+            "extracted_at": "now()"
+        }
+        
+        # 🚨 FIX: Changed db.supabase -> db.client
+        db.client.from_("jobs").update(update_data).eq("id", job_id).execute()
+        logger.info(f"✅ Job {job_id} updated with requirements")
+        
+        return {"status": "success", "extracted": extracted}
+        
+    except Exception as e:
+        logger.error(f"❌ Job extraction failed: {e}")
+        # Mark as failed
+        try:
+            # 🚨 FIX: Changed db.supabase -> db.client
+            db.client.from_("jobs").update({"ai_extraction_status": "failed"}).eq("id", job_id).execute()
+        except: 
+            pass    
+        return {"status": "error", "message": str(e)}

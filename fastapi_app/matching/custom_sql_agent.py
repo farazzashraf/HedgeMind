@@ -46,7 +46,6 @@ class CustomSQLAgent:
         self._init_llm_client()
         
         # 2. Fetch Schema Context (Run once on server start)
-        # This gives the LLM the "map" of the database
         self.schema_context = self._fetch_db_schema()
         logger.info(f"✅ SQL Agent initialized with schema context ({len(self.schema_context)} chars)")
 
@@ -58,7 +57,7 @@ class CustomSQLAgent:
                 api_key=os.getenv("GROQ_API_KEY"), 
                 base_url="https://api.groq.com/openai/v1"
             )
-            self.model = "openai/gpt-oss-120b"
+            self.model = "llama-3.3-70b-versatile"
         elif os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY"):
             logger.info("SQLAgent: ☁️ Using Cloud (OpenAI/OpenRouter)")
             api_key = os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")
@@ -69,16 +68,14 @@ class CustomSQLAgent:
         else:
             logger.info("SQLAgent: 🦙 Using Local Ollama")
             self.client = OpenAI(api_key="ollama", base_url="http://localhost:11434/v1")
-            self.model = "deepseek-v2-coder" # Assumes a SQL-tuned local model
+            self.model = "deepseek-r1" # Assumes a SQL-tuned local model
 
     def _fetch_db_schema(self) -> str:
         """
         Runs a query to extract table names and columns to feed into the System Prompt.
-        This ensures the LLM always knows the current DB structure.
         """
         try:
-            # Query the information_schema to get columns for the 'candidates' table (or all tables)
-            # You might need to adjust 'public' if your schema is different.
+            # Query the information_schema
             schema_query = """
             SELECT table_name, column_name, data_type 
             FROM information_schema.columns 
@@ -86,8 +83,7 @@ class CustomSQLAgent:
             AND table_name IN ('candidates')
             """
             
-            # We assume self.db has a method to run raw sql. 
-            # If not, you must implement `execute_query` in SupabaseClient.
+            # Using execute_query from SupabaseClient
             results = self.db.execute_query(schema_query)
             
             if not results:
@@ -113,22 +109,20 @@ class CustomSQLAgent:
             return "Error fetching schema. Assume table 'candidates' with standard columns."
 
     def _call_llm(self, messages, tools=None):
-        return self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            tools=tools,
-            tool_choice="auto",
-            temperature=0
-        )
+        kwargs = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0
+        }
+        if tools:
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = "auto"
+            
+        return self.client.chat.completions.create(**kwargs)
 
     def find_best_candidates(self, project_description: str) -> AgentMatchResult:
         """
         The main agentic loop.
-        1. Analyzes request.
-        2. Writes SQL.
-        3. Executes SQL.
-        4. If Error -> Corrects SQL -> Retries.
-        5. Returns final candidates.
         """
         logger.info(f"🤖 Agentic SQL Search starting...")
         
@@ -155,7 +149,6 @@ class CustomSQLAgent:
 
         messages = [{"role": "system", "content": system_prompt}]
         
-        # Loop variables
         max_turns = 6
         candidates_found = {} # Dict[str, Any] for deduplication
         query_logs = []
@@ -191,13 +184,9 @@ class CustomSQLAgent:
 
                             # Execute in DB
                             try:
-                                # CALLING THE DB
                                 db_results = self.db.execute_query(sql_query)
-                                
-                                # Convert results to string for LLM
                                 result_str = json.dumps(db_results, default=str)
                                 
-                                # Limit context window usage if results are huge
                                 if len(result_str) > 5000:
                                     result_str = result_str[:5000] + "... (truncated)"
                                 
@@ -209,22 +198,16 @@ class CustomSQLAgent:
                                     "content": result_str
                                 })
                                 
-                                # --- ACCUMULATION LOGIC ---
-                                # Add valid candidates to our unique pool
+                                # Accumulate candidates
                                 if db_results and isinstance(db_results, list):
                                     for r in db_results:
-                                        # Normalize ID
                                         c_id = r.get('candidate_id') or r.get('id')
                                         if c_id:
-                                            # Store raw dict, keyed by ID to deduplicate
                                             candidates_found[c_id] = r
                                             
                                     logger.info(f"   -> Pool size: {len(candidates_found)} unique candidates")
 
                             except Exception as db_err:
-                                # --- CRITICAL: SELF CORRECTION ---
-                                # We catch the DB error and feed it back to the LLM
-                                # so it can see "Syntax Error" or "Column not found" and fix it in the next turn.
                                 logger.error(f"❌ DB Error: {db_err}")
                                 query_logs.append(f"DB Error: {str(db_err)}")
                                 messages.append({
@@ -245,7 +228,7 @@ class CustomSQLAgent:
         # Final Parsing
         return AgentMatchResult(
             candidates=self._to_candidate_matches(list(candidates_found.values())),
-            extracted_criteria={}, # Could extract this from LLM response if needed
+            extracted_criteria={},
             vector_query=project_description,
             query_logs=query_logs
         )
@@ -257,16 +240,92 @@ class CustomSQLAgent:
         
         for r in results:
             try:
-                # Handle cases where SQL might return different column names (aliases)
-                # Map them carefully to your model
                 matches.append(CandidateMatch(
                     candidate_id=r.get('candidate_id') or r.get('id'),
                     vetted_score=r.get('vetted_score', 0),
                     tech_stack=r.get('tech_stack', []),
                     domains=r.get('domains', []),
                     readiness_level=r.get('readiness_level', "Unknown"),
-                    # Add other fields as necessary based on your Schema
                 ))
             except Exception:
                 continue
         return matches
+
+    # 👇 THIS IS THE MISSING METHOD 👇
+    def extract_requirements(self, job_description: str, job_title: str = "") -> Dict[str, Any]:
+        """
+        Extract structured requirements from a job description using LLM.
+        """
+        logger.info("🔍 Extracting job requirements...")
+        
+        system_prompt = """You are an expert technical recruiter analyzing job postings.
+
+Extract the following from the job description:
+
+1. **required_skills**: List of specific technologies, languages, frameworks, and tools mentioned or implied.
+   Examples: React, Python, PostgreSQL, AWS, Docker, GraphQL, TypeScript
+   
+2. **required_domains**: List of industry domains or application areas.
+   Examples: Fintech, E-commerce, Healthcare, SaaS, AI/ML, Mobile, DevOps
+   
+3. **seniority_level**: The experience level required. Must be one of:
+   - "junior" (0-2 years, entry level)
+   - "mid" (2-5 years)
+   - "senior" (5+ years, lead individual contributor)
+   - "lead" (team lead, architect level)
+
+Return ONLY valid JSON in this exact format:
+{
+    "required_skills": ["skill1", "skill2"],
+    "required_domains": ["domain1", "domain2"],
+    "seniority_level": "mid"
+}
+
+Be thorough - extract ALL technologies mentioned, even if only briefly referenced."""
+
+        user_content = f"""Job Title: {job_title}
+
+Job Description:
+{job_description}"""
+
+        try:
+            response = self._call_llm([
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content}
+            ])
+            
+            content = response.choices[0].message.content.strip()
+            
+            # Clean markdown code blocks if present
+            content = re.sub(r"```json\s*", "", content)
+            content = re.sub(r"```\s*", "", content)
+            
+            # Parse JSON
+            start = content.find("{")
+            end = content.rfind("}") + 1
+            if start != -1 and end > start:
+                content = content[start:end]
+            
+            result = json.loads(content)
+            
+            # Validate and normalize
+            valid_seniority = ["junior", "mid", "senior", "lead"]
+            if result.get("seniority_level", "").lower() not in valid_seniority:
+                result["seniority_level"] = "mid"  # Default
+            else:
+                result["seniority_level"] = result["seniority_level"].lower()
+            
+            # Ensure arrays
+            result["required_skills"] = result.get("required_skills", []) or []
+            result["required_domains"] = result.get("required_domains", []) or []
+            
+            logger.info(f"✅ Extracted: {len(result['required_skills'])} skills, {len(result['required_domains'])} domains, level={result['seniority_level']}")
+            return result
+            
+        except Exception as e:
+            logger.error(f"❌ Extraction failed: {e}")
+            return {
+                "required_skills": [],
+                "required_domains": [],
+                "seniority_level": "mid"
+            }

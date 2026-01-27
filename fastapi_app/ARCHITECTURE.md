@@ -1,70 +1,62 @@
-# Vetted.ai Client Matching System Architecture
+# Vetted.ai FastAPI Application Architecture
 
 ## Overview
 
-The Vetted.ai matching system uses a **4-Stage AI Pipeline** to match Client Projects with Vetted Candidates. It combines **Autonomous SQL Agents**, **Vector Search**, and a **Multi-Agent Reasoning Debate** to ensure the highest quality matches.
+The Vetted.ai FastAPI application is a dual-purpose system designed to:
+1.  **Assess Candidates**: Transform raw GitHub repositories into structured professional profiles using a multi-agent LangGraph workflow.
+2.  **Match Projects**: Connect client project requirements with the best-vetted candidates using an agentic 4-stage matching pipeline.
 
 ---
 
-## 🏗️ The 4-Stage Pipeline
+## 🏗️ The Candidate Assessment Pipeline (LangGraph)
+
+**Goal**: Analyze 1-5 GitHub repositories to generate a comprehensive "Candidate Profile."
+
+### Workflow Stages
+- **Stage 1: Ingestion**: Clones repositories and indexes documents into memory and Qdrant.
+- **Stage 2: Architect**: Analyzes project structure, technology stacks, and complexity.
+- **Stage 3: Detective**: Generates technical assessment questions based on the codebase.
+- **Stage 4: Analyst**: Scans code for evidence and answers to the generated questions.
+- **Stage 5: Reporter**: Compiles findings into a detailed project report.
+- **Stage 6: Biographer**: Synthesizes a professional narrative for the candidate.
+- **Stage 7: Encoder**: Extracts structured skill data and persists results to Supabase and Qdrant.
+
+---
+
+## 🏗️ The Client Matching Pipeline
+
+**Goal**: Identify and rank the top-5 candidates for a specific project description.
 
 ### Stage 1: The Recruiter (Custom SQL Agent)
-**Goal**: Identify a pool of qualified candidates based on hard skill filters.
-- **Logic**: Autonomous ReAct Agent (`matching/custom_sql_agent.py`) that iteratively queries Supabase.
-- **Self-Correction**: Automatically relaxes filters if initial results are limited (Prioritizes Recall).
+- **Logic**: Autonomous ReAct Agent (`matching/custom_sql_agent.py`) that queries Supabase for hard-skill matches.
+- **Self-Correction**: Automatically relaxes filters if initial results are limited to maximize recall.
 
 ### Stage 2: The Researcher (Vector Search)
-**Goal**: Rank candidates based on semantic compatibility of their portfolios/evidence.
-- **Logic**: Vector Search (`matching/vector_search.py`) comparing project description against Qdrant collections.
-- **Data**: Searches across Reports, Blueprints, Evidence, and Repository Docs.
+- **Logic**: Semantic re-ranking (`matching/vector_search.py`) using Qdrant.
+- **Data**: Compares project requirements against Candidate reports, blueprints, and skills.
 
-### Stage 3: The Analyst (Synthesis Agent)
-**Goal**: Generate a detailed "Fit-and-Gap" analysis for each candidate.
-- **Logic**: LLM-powered synthesis (`matching/synthesis_agent.py`) that generates a `CompatibilityBrief`.
-- **Output**: Selection rationale, technical alignment, and potential challenges.
+### Stage 3: The Board (Reasoning Agent)
+- **Logic**: Multi-agent debate (`matching/reasoning_agent.py`) using LangGraph (Advocate/Critic/Judge) to validate technical suitability.
 
-### Stage 4: The Board (Reasoning Agent)
-**Goal**: Final technical validation through multi-agent debate.
-- **Logic**: LangGraph-based debate (`matching/reasoning_agent.py`).
-- **Agents**: 
-    - **Advocate**: Argues for the candidate's strengths.
-    - **Critic**: Highlights technical risks and gaps.
-    - **Judge**: Provides the final suitability score and verdict.
+### Stage 4: The Analyst (Synthesis Agent)
+- **Logic**: Generates final "Fit-and-Gap" analysis briefs for the top selected candidates.
 
 ---
 
-## 🔄 Data Flow Diagram
+## 🔄 System Data Flow
 
 ```mermaid
 graph TD
-    %% Entry Point
-    UI["Client Hiring Portal"] -->|Post Project| API["/api/client/match (FastAPI)"]
+    %% Assessment Flow
+    GH[GitHub Repos] -->|Ingest| AGENT_PIPE[Assessment Pipeline]
+    AGENT_PIPE -->|Vectors| QDRANT[(Qdrant DB)]
+    AGENT_PIPE -->|Structured| SUPA[(Supabase DB)]
     
-    subgraph "Stage 1: SQL Retrieval"
-        API --> SQL_AGENT[Custom SQL Agent]
-        SQL_AGENT <-->|Iterative Search| SUPA[(Supabase DB)]
-        SQL_AGENT --> SQL_POOL[Candidate Pool]
-    end
-    
-    subgraph "Stage 2: Semantic Re-ranking"
-        SQL_POOL --> VEC_SEARCH[Vector Search]
-        VEC_SEARCH <-->|Similarity Match| QDRANT[(Qdrant DB)]
-        VEC_SEARCH --> HYBRID_POOL[Ranked Pool]
-    end
-    
-    subgraph "Stage 3 & 4: Synthesis & Reasoning"
-        HYBRID_POOL --> SYN_AGENT[Synthesis Agent]
-        SYN_AGENT -->|Fit Analysis| REASON_AGENT[Reasoning Agent]
-        subgraph "Debate Loop (LangGraph)"
-            ADV[Advocate] <-->|Debate| CRIT[Critic]
-            CRIT -->|Verdict| JUDGE[Judge]
-        end
-        REASON_AGENT -->|Final Decision| RESULT[Suitability Score]
-    end
-    
-    %% Final Output
-    RESULT -->|Ranked Matches| UI
-    EXT_LOGS[System Trace] -.->|Debug Logs| UI
+    %% Matching Flow
+    UI[Client Request] -->|Match| MATCH_PIPE[Matching Pipeline]
+    MATCH_PIPE <-->|Filter| SUPA
+    MATCH_PIPE <-->|Semantic Rank| QDRANT
+    MATCH_PIPE -->|Debate & Synthesis| FINAL[Top 5 Matches]
 ```
 
 ---
@@ -73,16 +65,16 @@ graph TD
 
 ```
 fastapi_app/
-├── api/
-│   ├── client_routes.py       # Orchestrates the 4-stage pipeline
-│   └── ...
-├── matching/
-│   ├── custom_sql_agent.py    # Stage 1: Autonomous SQL Agent
-│   ├── vector_search.py       # Stage 2: Semantic Search Engine
-│   ├── synthesis_agent.py     # Stage 3: Fit-and-Gap Analysis
-│   ├── reasoning_agent.py     # Stage 4: Multi-Agent Debate Logic
-│   └── models.py              # Shared Pydantic data models
-└── database/
-    ├── supabase_client.py     # Supabase DB Wrapper
-    └── qdrant_client.py       # Vector DB Wrapper
+├── main.py                 # Orchestrator for Assessment Pipeline
+├── langgraph_agents.py     # Agent node definitions for Assessment
+├── client_routes.py        # Orchestrator for Matching Pipeline
+├── matching/               # Matching Pipeline Logic
+│   ├── custom_sql_agent.py    # SQL Retrieval
+│   ├── vector_search.py       # Semantic Re-ranking
+│   ├── reasoning_agent.py     # Multi-agent Debate
+│   └── synthesis_agent.py     # Brief Generation
+├── api/                    # Shared API components and utilities
+│   ├── data_pipeline.py       # Git Ingestion & Embedding
+│   └── config.py              # Provider & Model Configuration
+└── database/               # DB Client Wrappers (Supabase, Qdrant)
 ```

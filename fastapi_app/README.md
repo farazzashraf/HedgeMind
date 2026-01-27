@@ -1,21 +1,88 @@
 # Vetted.ai FastAPI Application
 
-Professional FastAPI application for AI-powered graduate skill assessment using LangGraph multi-agent workflow.
+Professional FastAPI application for AI-powered graduate skill assessment and intelligent client matching.
+
+## Overview
+
+This application serves two primary functions:
+1.  **Candidate Assessment**: Automatically analyzes GitHub repositories to build deep technical profiles of candidates.
+2.  **Client Matching**: Matches client project descriptions against a pool of vetted candidates using a multi-stage reasoning pipeline.
+
+## Features
+
+- **Dual-Pipeline Architecture**: Separate workflows for candidate vetting and project matching.
+- **7-Agent Assessment Pipeline**: Ingestion → Architect → Detective → Analyst → Reporter → Biographer → Encoder.
+- **4-Stage Matching Pipeline**: SQL Retrieval → Vector Re-ranking → Reasoning Debate → Synthesis.
+- **Modern Web Interface**: Built with Tailwind CSS and custom styling for real-time tracking.
+- **Multi-Agent Reasoning**: Uses LangGraph to orchestrate debate between AI agents for high-quality matches.
+- **Real-time Updates**: Live logs and progress tracking via WebSockets.
 
 ## Project Structure
 
 ```
 fastapi_app/
-├── main.py                 # FastAPI application entry point
-├── templates/              # Jinja2 HTML templates
-│   └── index.html         # Main web interface
-├── static/                # Static assets
-│   ├── css/
-│   │   └── style.css     # Custom styles
-│   └── js/
-│       └── main.js       # Frontend JavaScript
-└── README.md             # This file
+├── main.py                 # Assessment Pipeline orchestrator & UI routes
+├── client_routes.py        # Client Matching Pipeline routes
+├── langgraph_agents.py     # Agent definitions for Candidate Assessment
+├── matching/               # Logic for the Client Matching Pipeline
+│   ├── custom_sql_agent.py    # Stage 1: SQL Retrieval
+│   ├── vector_search.py       # Stage 2: Semantic Search
+│   ├── reasoning_agent.py     # Stage 3: Multi-Agent Debate
+│   └── synthesis_agent.py     # Stage 4: Final Briefs
+├── api/                    # Core utilities and data pipelines
+│   ├── data_pipeline.py       # Repo cloning & processing
+│   └── config.py              # LLM/Embedder configurations
+├── database/               # Database connectors
+│   ├── supabase_client.py     # Structured data (Postgres)
+│   └── qdrant_client.py       # Vector data
+├── static/                 # Frontend assets (JS, CSS)
+└── templates/              # Jinja2 HTML templates
 ```
+
+## Installation
+
+1. **Install Dependencies**:
+```bash
+pip install -r requirements.txt
+```
+
+2. **Set Environment Variables**:
+Create a `.env` file in the project root with your API keys:
+```env
+OPENROUTER_API_KEY=your_key
+GOOGLE_API_KEY=your_key
+SUPABASE_URL=your_url
+SUPABASE_SERVICE_KEY=your_key
+QDRANT_URL=your_url
+QDRANT_API_KEY=your_key
+```
+
+## Usage
+
+### Candidate Assessment
+1. Open `http://localhost:8000`.
+2. Enter GitHub repository URLs (1-5 URLs).
+3. Monitor the 7-stage pipeline as it builds the candidate profile.
+
+### Client Matching
+1. Use the `/api/client/match` endpoint (POST) with a project description.
+2. The system will:
+   - Filter candidates by tech stack via SQL.
+   - Re-rank using semantic similarity.
+   - Run a multi-agent debate to validate the best fits.
+   - Return a ranked list with detailed suitability briefs.
+
+## Technology Stack
+
+- **Backend**: FastAPI, LangGraph, LangChain, Pydantic.
+- **AI/LLM**: OpenRouter (LLMs), Google (Embeddings).
+- **Storage**: Supabase (Postgres), Qdrant (Vector DB).
+- **Frontend**: Tailwind CSS, Vanilla JavaScript.
+
+## License
+
+Copyright © 2026 Vetted.ai
+
 
 ## Features
 

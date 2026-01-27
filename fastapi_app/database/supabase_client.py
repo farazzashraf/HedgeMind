@@ -81,7 +81,7 @@ class SupabaseClient:
         try:
             # Build record with assessment-derived data only
             record = {
-                "candidate_id": candidate_data.get("candidate_id"),
+                "id": candidate_data.get("id"),
 
                 # Scores (from assessment)
                 "vetted_score": candidate_data.get("vetted_score"),
@@ -103,8 +103,8 @@ class SupabaseClient:
                 "project_count": candidate_data.get("project_count", 0),
             }
 
-            result = self.client.table("candidates").insert(record).execute()
-            logger.info(f"Created candidate: {record['candidate_id']}")
+            result = self.client.table("candidates").upsert(record).execute()
+            logger.info(f"Created candidate: {record['id']}")
             return result.data[0]
 
         except Exception as e:
@@ -122,7 +122,7 @@ class SupabaseClient:
         """Get candidate by candidate_id"""
         try:
             result = self.client.table("candidates").select(
-                "*").eq("candidate_id", candidate_id).execute()
+                "*").eq("id", candidate_id).execute()
             return result.data[0] if result.data else None
         except Exception as e:
             logger.error(f"Failed to get candidate: {e}")
@@ -137,7 +137,7 @@ class SupabaseClient:
                     updates[key] = self._to_array(updates[key])
 
             result = self.client.table("candidates").update(
-                updates).eq("candidate_id", candidate_id).execute()
+                updates).eq("id", candidate_id).execute()
             return result.data[0] if result.data else None
         except Exception as e:
             logger.error(f"Failed to update candidate: {e}")
@@ -147,7 +147,7 @@ class SupabaseClient:
         """Delete candidate by candidate_id"""
         try:
             self.client.table("candidates").delete().eq(
-                "candidate_id", candidate_id).execute()
+                "id", candidate_id).execute()
             logger.info(f"Deleted candidate: {candidate_id}")
             return True
         except Exception as e:

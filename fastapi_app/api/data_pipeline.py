@@ -244,43 +244,231 @@ def verify_repo_authenticity(repo_path: str, candidate_emails: List[str]):
         raise
 
 
+# def read_all_documents(path: str, embedder_type: str = None, is_ollama_embedder: bool = None,
+#                        excluded_dirs: List[str] = None, excluded_files: List[str] = None,
+#                        included_dirs: List[str] = None, included_files: List[str] = None):
+#     """
+#     Recursively reads all documents in a directory and its subdirectories.
+#     """
+#     # Handle backward compatibility
+#     if embedder_type is None and is_ollama_embedder is not None:
+#         embedder_type = 'ollama' if is_ollama_embedder else None
+#     documents = []
+#     # File extensions to look for, prioritizing code files
+#     code_extensions = [".ipynb", ".py", ".js", ".ts", ".java", ".cpp", ".c", ".h", ".hpp", ".go", ".rs",
+#                        ".jsx", ".tsx", ".html", ".css", ".php", ".swift", ".cs"]
+#     doc_extensions = [".md", ".txt", ".rst", ".json", ".yaml", ".yml"]
+
+#     # Determine filtering mode: inclusion or exclusion
+#     use_inclusion_mode = (included_dirs is not None and len(included_dirs) > 0) or (
+#         included_files is not None and len(included_files) > 0)
+
+#     if use_inclusion_mode:
+#         final_included_dirs = set(included_dirs) if included_dirs else set()
+#         final_included_files = set(included_files) if included_files else set()
+        
+#         included_dirs = list(final_included_dirs)
+#         included_files = list(final_included_files)
+#         excluded_dirs = []
+#         excluded_files = []
+#         logger.info(f"Using inclusion mode: dirs={len(included_dirs)}, files={len(included_files)}")
+#     else:
+#         final_excluded_dirs = set(DEFAULT_EXCLUDED_DIRS)
+#         final_excluded_files = set(DEFAULT_EXCLUDED_FILES)
+
+#         # Add exclusions from config
+#         if "file_filters" in configs and "excluded_dirs" in configs["file_filters"]:
+#             final_excluded_dirs.update(configs["file_filters"]["excluded_dirs"])
+#         if "file_filters" in configs and "excluded_files" in configs["file_filters"]:
+#             final_excluded_files.update(configs["file_filters"]["excluded_files"])
+
+#         if excluded_dirs is not None:
+#             final_excluded_dirs.update(excluded_dirs)
+#         if excluded_files is not None:
+#             final_excluded_files.update(excluded_files)
+
+#         excluded_dirs = list(final_excluded_dirs)
+#         excluded_files = list(final_excluded_files)
+#         included_dirs = []
+#         included_files = []
+#         logger.info(f"Using exclusion mode: dirs={len(excluded_dirs)}, files={len(excluded_files)}")
+
+#     logger.info(f"Reading documents from {path}")
+
+#     def should_process_file(file_path: str, use_inclusion: bool, included_dirs: List[str], included_files: List[str],
+#                             excluded_dirs: List[str], excluded_files: List[str]) -> bool:
+#         file_path_parts = os.path.normpath(file_path).split(os.sep)
+#         file_name = os.path.basename(file_path)
+
+#         if use_inclusion:
+#             is_included = False
+#             if included_dirs:
+#                 for included in included_dirs:
+#                     clean_included = included.strip("./").rstrip("/")
+#                     if clean_included in file_path_parts:
+#                         is_included = True
+#                         break
+#             if not is_included and included_files:
+#                 for included_file in included_files:
+#                     if file_name == included_file or file_name.endswith(included_file):
+#                         is_included = True
+#                         break
+#             if not included_dirs and not included_files:
+#                 is_included = True
+#             elif not included_dirs and included_files:
+#                 pass
+#             elif included_dirs and not included_files:
+#                 pass
+#             return is_included
+#         else:
+#             is_excluded = False
+#             for excluded in excluded_dirs:
+#                 clean_excluded = excluded.strip("./").rstrip("/")
+#                 if clean_excluded in file_path_parts:
+#                     is_excluded = True
+#                     break
+#             if not is_excluded:
+#                 for excluded_file in excluded_files:
+#                     if file_name == excluded_file:
+#                         is_excluded = True
+#                         break
+#             return not is_excluded
+
+#     # Process code files
+#     for ext in code_extensions:
+#         files = glob.glob(f"{path}/**/*{ext}", recursive=True)
+#         for file_path in files:
+#             if not should_process_file(file_path, use_inclusion_mode, included_dirs, included_files, excluded_dirs, excluded_files):
+#                 continue
+#             try:
+#                 with open(file_path, "r", encoding="utf-8") as f:
+#                     content = f.read()
+#                     relative_path = os.path.relpath(file_path, path)
+#                     is_implementation = (
+#                         not relative_path.startswith("test_")
+#                         and not relative_path.startswith("app_")
+#                         and "test" not in relative_path.lower()
+#                     )
+#                     token_count = count_tokens(content, embedder_type)
+#                     if token_count > MAX_EMBEDDING_TOKENS * 10:
+#                         logger.warning(f"Skipping large file {relative_path}: {token_count} tokens")
+#                         continue
+
+#                     doc = Document(
+#                         text=content,
+#                         meta_data={
+#                             "file_path": relative_path,
+#                             "type": ext[1:],
+#                             "is_code": True,
+#                             "is_implementation": is_implementation,
+#                             "title": relative_path,
+#                             "token_count": token_count,
+#                         },
+#                     )
+
+#                     documents.append(doc)
+#             except Exception as e:
+#                 logger.error(f"Error reading {file_path}: {e}")
+
+#     # Process doc files
+#     for ext in doc_extensions:
+#         files = glob.glob(f"{path}/**/*{ext}", recursive=True)
+#         for file_path in files:
+#             if not should_process_file(file_path, use_inclusion_mode, included_dirs, included_files, excluded_dirs, excluded_files):
+#                 continue
+#             try:
+#                 with open(file_path, "r", encoding="utf-8") as f:
+#                     content = f.read()
+#                     relative_path = os.path.relpath(file_path, path)
+#                     token_count = count_tokens(content, embedder_type)
+#                     if token_count > MAX_EMBEDDING_TOKENS:
+#                         logger.warning(f"Skipping large file {relative_path}: {token_count} tokens")
+#                         continue
+
+#                     doc = Document(
+#                         text=content,
+#                         meta_data={
+#                             "file_path": relative_path,
+#                             "type": ext[1:],
+#                             "is_code": False,
+#                             "is_implementation": False,
+#                             "title": relative_path,
+#                             "token_count": token_count,
+#                         },
+#                     )
+#                     documents.append(doc)
+#             except Exception as e:
+#                 logger.error(f"Error reading {file_path}: {e}")
+
+#     logger.info(f"Found {len(documents)} documents")
+#     return documents
+
+def parse_ipynb(file_path):
+    """Extract code and markdown cells from Jupyter notebooks."""
+    try:
+        with open(file_path, 'r', encoding='utf-8') as f:
+            notebook = json.load(f)
+        extracted = []
+        for cell in notebook.get('cells', []):
+            if cell.get('cell_type') in ['code', 'markdown']:
+                source = cell.get('source', [])
+                if isinstance(source, list):
+                    extracted.append("".join(source))
+                elif isinstance(source, str):
+                    extracted.append(source)
+        return "\n\n".join(extracted)
+    except:
+        return ""
+
 def read_all_documents(path: str, embedder_type: str = None, is_ollama_embedder: bool = None,
-                       excluded_dirs: List[str] = None, excluded_files: List[str] = None,
-                       included_dirs: List[str] = None, included_files: List[str] = None):
-    """
-    Recursively reads all documents in a directory and its subdirectories.
-    """
-    # Handle backward compatibility
+                                excluded_dirs: List[str] = None, excluded_files: List[str] = None,
+                                included_dirs: List[str] = None, included_files: List[str] = None):
+    """Recursively reads all documents with sophisticated filtering AND notebook parsing."""
     if embedder_type is None and is_ollama_embedder is not None:
         embedder_type = 'ollama' if is_ollama_embedder else None
+
     documents = []
-    # File extensions to look for, prioritizing code files
-    code_extensions = [".ipynb", ".py", ".js", ".ts", ".java", ".cpp", ".c", ".h", ".hpp", ".go", ".rs",
-                       ".jsx", ".tsx", ".html", ".css", ".php", ".swift", ".cs"]
+
+    code_extensions = [".ipynb", ".py", ".js", ".ts", ".java", ".cpp", ".c", ".h", ".hpp",
+                       ".go", ".rs", ".jsx", ".tsx", ".html", ".css", ".php", ".swift", ".cs", ".sql"]
     doc_extensions = [".md", ".txt", ".rst", ".json", ".yaml", ".yml"]
 
-    # Determine filtering mode: inclusion or exclusion
-    use_inclusion_mode = (included_dirs is not None and len(included_dirs) > 0) or (
-        included_files is not None and len(included_files) > 0)
+    DEFAULT_EXCLUDED_DIRS = {
+        "node_modules", ".git", "venv", "__pycache__", ".venv",
+        "env", "dist", "build", ".next", ".cache"
+    }
+    DEFAULT_EXCLUDED_FILES = {
+        "package-lock.json", "yarn.lock", ".DS_Store"
+    }
+
+    use_inclusion_mode = (included_dirs is not None and len(included_dirs) > 0) or \
+        (included_files is not None and len(included_files) > 0)
 
     if use_inclusion_mode:
         final_included_dirs = set(included_dirs) if included_dirs else set()
         final_included_files = set(included_files) if included_files else set()
-        
+
+        logger.info(f"Using inclusion mode")
+        logger.info(f"Included directories: {list(final_included_dirs)}")
+        logger.info(f"Included files: {list(final_included_files)}")
+
         included_dirs = list(final_included_dirs)
         included_files = list(final_included_files)
         excluded_dirs = []
         excluded_files = []
-        logger.info(f"Using inclusion mode: dirs={len(included_dirs)}, files={len(included_files)}")
     else:
         final_excluded_dirs = set(DEFAULT_EXCLUDED_DIRS)
         final_excluded_files = set(DEFAULT_EXCLUDED_FILES)
 
-        # Add exclusions from config
-        if "file_filters" in configs and "excluded_dirs" in configs["file_filters"]:
-            final_excluded_dirs.update(configs["file_filters"]["excluded_dirs"])
-        if "file_filters" in configs and "excluded_files" in configs["file_filters"]:
-            final_excluded_files.update(configs["file_filters"]["excluded_files"])
+        try:
+            if "file_filters" in configs and "excluded_dirs" in configs["file_filters"]:
+                final_excluded_dirs.update(
+                    configs["file_filters"]["excluded_dirs"])
+            if "file_filters" in configs and "excluded_files" in configs["file_filters"]:
+                final_excluded_files.update(
+                    configs["file_filters"]["excluded_files"])
+        except:
+            pass
 
         if excluded_dirs is not None:
             final_excluded_dirs.update(excluded_dirs)
@@ -291,117 +479,156 @@ def read_all_documents(path: str, embedder_type: str = None, is_ollama_embedder:
         excluded_files = list(final_excluded_files)
         included_dirs = []
         included_files = []
-        logger.info(f"Using exclusion mode: dirs={len(excluded_dirs)}, files={len(excluded_files)}")
+
+        logger.info(f"Using exclusion mode")
+        logger.info(f"Excluded directories: {excluded_dirs}")
+        logger.info(f"Excluded files: {excluded_files}")
 
     logger.info(f"Reading documents from {path}")
 
-    def should_process_file(file_path: str, use_inclusion: bool, included_dirs: List[str], included_files: List[str],
-                            excluded_dirs: List[str], excluded_files: List[str]) -> bool:
+    def should_process_file(file_path: str, use_inclusion: bool, included_dirs: List[str],
+                            included_files: List[str], excluded_dirs: List[str],
+                            excluded_files: List[str]) -> bool:
         file_path_parts = os.path.normpath(file_path).split(os.sep)
         file_name = os.path.basename(file_path)
 
         if use_inclusion:
             is_included = False
+
             if included_dirs:
                 for included in included_dirs:
                     clean_included = included.strip("./").rstrip("/")
                     if clean_included in file_path_parts:
                         is_included = True
                         break
+
             if not is_included and included_files:
                 for included_file in included_files:
                     if file_name == included_file or file_name.endswith(included_file):
                         is_included = True
                         break
+
             if not included_dirs and not included_files:
                 is_included = True
-            elif not included_dirs and included_files:
-                pass
-            elif included_dirs and not included_files:
-                pass
+
             return is_included
         else:
             is_excluded = False
+
             for excluded in excluded_dirs:
                 clean_excluded = excluded.strip("./").rstrip("/")
                 if clean_excluded in file_path_parts:
                     is_excluded = True
                     break
+
             if not is_excluded:
                 for excluded_file in excluded_files:
                     if file_name == excluded_file:
                         is_excluded = True
                         break
+
             return not is_excluded
 
-    # Process code files
     for ext in code_extensions:
         files = glob.glob(f"{path}/**/*{ext}", recursive=True)
         for file_path in files:
-            if not should_process_file(file_path, use_inclusion_mode, included_dirs, included_files, excluded_dirs, excluded_files):
+            if not should_process_file(file_path, use_inclusion_mode, included_dirs,
+                                       included_files, excluded_dirs, excluded_files):
                 continue
+
             try:
-                with open(file_path, "r", encoding="utf-8") as f:
-                    content = f.read()
-                    relative_path = os.path.relpath(file_path, path)
-                    is_implementation = (
-                        not relative_path.startswith("test_")
-                        and not relative_path.startswith("app_")
-                        and "test" not in relative_path.lower()
-                    )
+                if file_path.endswith(".ipynb"):
+                    content = parse_ipynb(file_path)
+                else:
+                    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                        content = f.read()
+
+                if not content.strip():
+                    continue
+
+                relative_path = os.path.relpath(file_path, path)
+
+                is_implementation = (
+                    not relative_path.startswith("test_")
+                    and not relative_path.startswith("app_")
+                    and "test" not in relative_path.lower()
+                )
+
+                try:
                     token_count = count_tokens(content, embedder_type)
-                    if token_count > MAX_EMBEDDING_TOKENS * 10:
-                        logger.warning(f"Skipping large file {relative_path}: {token_count} tokens")
-                        continue
+                    max_tokens = MAX_EMBEDDING_TOKENS * 10
+                except:
+                    token_count = len(content) // 4
+                    max_tokens = 8000
 
-                    doc = Document(
-                        text=content,
-                        meta_data={
-                            "file_path": relative_path,
-                            "type": ext[1:],
-                            "is_code": True,
-                            "is_implementation": is_implementation,
-                            "title": relative_path,
-                            "token_count": token_count,
-                        },
-                    )
+                if token_count > max_tokens:
+                    logger.warning(f"Skipping large file {relative_path}: "
+                                   f"Token count ({token_count}) exceeds limit")
+                    continue
 
-                    documents.append(doc)
+                doc = Document(
+                    text=content,
+                    meta_data={
+                        "file_path": relative_path,
+                        "type": ext[1:],
+                        "is_code": True,
+                        "is_implementation": is_implementation,
+                        "title": relative_path,
+                        "token_count": token_count,
+                    },
+                )
+                documents.append(doc)
+
             except Exception as e:
                 logger.error(f"Error reading {file_path}: {e}")
 
-    # Process doc files
     for ext in doc_extensions:
         files = glob.glob(f"{path}/**/*{ext}", recursive=True)
         for file_path in files:
-            if not should_process_file(file_path, use_inclusion_mode, included_dirs, included_files, excluded_dirs, excluded_files):
+            if not should_process_file(file_path, use_inclusion_mode, included_dirs,
+                                       included_files, excluded_dirs, excluded_files):
                 continue
-            try:
-                with open(file_path, "r", encoding="utf-8") as f:
-                    content = f.read()
-                    relative_path = os.path.relpath(file_path, path)
-                    token_count = count_tokens(content, embedder_type)
-                    if token_count > MAX_EMBEDDING_TOKENS:
-                        logger.warning(f"Skipping large file {relative_path}: {token_count} tokens")
-                        continue
 
-                    doc = Document(
-                        text=content,
-                        meta_data={
-                            "file_path": relative_path,
-                            "type": ext[1:],
-                            "is_code": False,
-                            "is_implementation": False,
-                            "title": relative_path,
-                            "token_count": token_count,
-                        },
-                    )
-                    documents.append(doc)
+            try:
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                    content = f.read()
+
+                if not content.strip():
+                    continue
+
+                relative_path = os.path.relpath(file_path, path)
+
+                try:
+                    token_count = count_tokens(content, embedder_type)
+                    max_tokens = MAX_EMBEDDING_TOKENS
+                except:
+                    token_count = len(content) // 4
+                    max_tokens = 125000
+
+                if token_count > max_tokens:
+                    logger.warning(f"Skipping large file {relative_path}: "
+                                   f"Token count ({token_count}) exceeds limit")
+                    continue
+
+                doc = Document(
+                    text=content,
+                    meta_data={
+                        "file_path": relative_path,
+                        "type": ext[1:],
+                        "is_code": False,
+                        "is_implementation": False,
+                        "title": relative_path,
+                        "token_count": token_count,
+                    },
+                )
+                documents.append(doc)
+
             except Exception as e:
                 logger.error(f"Error reading {file_path}: {e}")
 
     logger.info(f"Found {len(documents)} documents")
     return documents
+
 
 
 def prepare_data_pipeline(embedder_type: str = None, is_ollama_embedder: bool = None):
