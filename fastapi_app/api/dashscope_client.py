@@ -576,7 +576,7 @@ class DashscopeClient(ModelClient):
                     log.info(f"🔍 Creating embeddings for {len(texts)} original positions")
                     
                     # Get the correct embedding dimension from the first valid embedding
-                    embedding_dim = 256  # Default fallback based on config
+                    embedding_dim = 768  # Default fallback based on config
                     if result.data and len(result.data) > 0 and hasattr(result.data[0], 'embedding'):
                         embedding_dim = len(result.data[0].embedding)
                         log.info(f"🔍 Using embedding dimension: {embedding_dim}")

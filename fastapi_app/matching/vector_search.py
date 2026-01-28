@@ -11,6 +11,7 @@ from typing import List, Dict, Any, Optional
 from dataclasses import dataclass, field
 from openai import AsyncOpenAI
 import re
+import os
 
 from matching.models import CandidateMatch
 
@@ -116,7 +117,7 @@ class VectorSearch:
         project_description: str,
         candidate_ids: Optional[List[str]] = None,
         top_k: int = 15,
-        min_similarity: float = 0.5
+        min_similarity: float = 0.05
     ) -> List[VectorMatch]:
         """
         Search for candidates with similar past projects
@@ -429,7 +430,7 @@ class VectorSearch:
             results = self.qdrant.search_unified(
                 query_embedding=query_embedding,
                 limit=limit,
-                score_threshold=0.3,
+                score_threshold=0.05,
                 content_types=["blueprint"]
             )
             if candidate_ids:
@@ -450,7 +451,7 @@ class VectorSearch:
             results = self.qdrant.search_unified(
                 query_embedding=query_embedding,
                 limit=limit,
-                score_threshold=0.3,
+                score_threshold=0.05,
                 content_types=["evidence"]
             )
             if candidate_ids:
@@ -471,7 +472,7 @@ class VectorSearch:
             results = self.qdrant.search_unified(
                 query_embedding=query_embedding,
                 limit=limit,
-                score_threshold=0.3,
+                score_threshold=0.05,
                 content_types=["report"]
             )
             if candidate_ids:
@@ -492,7 +493,7 @@ class VectorSearch:
             results = self.qdrant.search_unified(
                 query_embedding=query_embedding,
                 limit=limit,
-                score_threshold=0.3,
+                score_threshold=0.05,
                 content_types=["biography"]
             )
             if candidate_ids:
@@ -513,7 +514,7 @@ class VectorSearch:
             results = self.qdrant.search_unified(
                 query_embedding=query_embedding,
                 limit=limit,
-                score_threshold=0.3,
+                score_threshold=0.05,
                 content_types=["skills"]
             )
             if candidate_ids:

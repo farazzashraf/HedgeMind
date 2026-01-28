@@ -101,6 +101,10 @@ class SupabaseClient:
 
                 # Metadata
                 "project_count": candidate_data.get("project_count", 0),
+
+                # --- FIX: ADD THIS LINE ---
+                "primary_strengths": self._to_array(candidate_data.get("primary_strengths")), 
+                # --------------------------
             }
 
             result = self.client.table("candidates").upsert(record).execute()

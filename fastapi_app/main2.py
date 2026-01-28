@@ -24,7 +24,7 @@ except ImportError:
 import api.data_pipeline
 from api.data_pipeline import count_tokens, MAX_EMBEDDING_TOKENS, DatabaseManager
 from api.config import configs
-from client_routes import router as client_router
+from client_routes import router as client_router, matching_router
 from pydantic import BaseModel, Field
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
@@ -111,6 +111,7 @@ app = FastAPI(
 )
 
 app.include_router(client_router)
+app.include_router(matching_router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
@@ -146,7 +147,7 @@ async def run_assessment(assessment_id: str, repo_urls: List[str], candidate_id:
     try:
         assessments[assessment_id]["status"] = "running"
         total_projects = len(repo_urls)
-        total_phases = (total_projects * 5) + 3 # Ingestion + 4 project agents + Bio + Encoder + Persistence
+        total_phases = (total_projects * 4) + 3 # Ingestion + 3 project agents (architect, investigator, reporter) + Bio + Encoder + Persistence
         assessments[assessment_id]["total_phases"] = total_phases
 
         def is_stopped():
@@ -205,7 +206,7 @@ async def run_assessment(assessment_id: str, repo_urls: List[str], candidate_id:
                 db.prepare_database,
                 repo_url_or_path=repo_url,
                 repo_type="github",
-                embedder_type="google",
+                embedder_type="ollama",
                 candidate_id=candidate_id,
                 project_id=project_id,
                 store_to_qdrant=True, 
@@ -215,7 +216,7 @@ async def run_assessment(assessment_id: str, repo_urls: List[str], candidate_id:
             assessments[assessment_id]["phases_completed"] += 1
             update_progress()
 
-            # 2. Project Agents Loop
+            # 2. Project Agents Loop (UPDATED: Now uses investigator instead of detective + analyst)
             project_state = ProjectAnalysisState(
                 project_id=project_id, 
                 repo_url=repo_url, 
@@ -225,8 +226,7 @@ async def run_assessment(assessment_id: str, repo_urls: List[str], candidate_id:
 
             phases = [
                 ("architect", "Architect", "🏗️ Analyzing architecture...", agents.architect_node),
-                ("detective", "Detective", "🕵️ Generating questions...", agents.detective_node),
-                ("analyst", "Analyst", "👨‍⚖️ Gathering evidence...", agents.analyst_node),
+                ("investigator", "Investigator", "🔍 Investigating codebase claims...", agents.investigator_node),
                 ("reporter", "Reporter", "📋 Writing report...", agents.reporter_node),
             ]
 
@@ -356,6 +356,20 @@ async def stop_assessment(assessment_id: str):
         assessments[assessment_id]["status"] = "stopped"
         return {"message": "Stopped"}
     raise HTTPException(status_code=404, detail="Task not running")
+
+@app.get("/api/candidates/{candidate_id}/qdrant-content")
+async def get_qdrant_content(candidate_id: str):
+    """Retrieve all context from Qdrant for a candidate"""
+    if not get_qdrant_client:
+        raise HTTPException(status_code=500, detail="Qdrant client not available")
+    
+    try:
+        qdrant = get_qdrant_client()
+        content = qdrant.get_candidate_unified_profile(candidate_id)
+        return {"candidate_id": candidate_id, "content": content}
+    except Exception as e:
+        logger.error(f"Failed to fetch Qdrant content: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 # Health Check / Root Endpoint
 @app.get("/")

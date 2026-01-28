@@ -30,32 +30,32 @@ class ReasoningAgent:
         self.model = "gpt-4o-mini" # Default fallback
         
         # # 1. CHECK GROQ (Fastest Cloud)
-        # if os.getenv("GROQ_API_KEY"):
-        #     logger.info("ReasoningAgent: ⚡ Using Cloud Groq (Llama-3)")
-        #     self.client = AsyncOpenAI(
-        #         api_key=os.getenv("GROQ_API_KEY"), 
-        #         base_url="https://api.groq.com/openai/v1"
-        #     )
-        #     self.model = "llama-3.3-70b-versatile"
+        if os.getenv("GROQ_API_KEY"):
+            logger.info("ReasoningAgent: ⚡ Using Cloud Groq (Llama-3)")
+            self.client = AsyncOpenAI(
+                api_key=os.getenv("GROQ_API_KEY"), 
+                base_url="https://api.groq.com/openai/v1"
+            )
+            self.model = "llama-3.3-70b-versatile"
 
-        # # 2. CHECK OPENROUTER (DeepSeek Cloud)
-        # elif os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY"):
-        #     logger.info("ReasoningAgent: ☁️ Using Cloud OpenRouter (DeepSeek R1)")
-        #     api = os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")
-        #     base = "https://openrouter.ai/api/v1" if os.getenv("OPENROUTER_API_KEY") else None
+        # 2. CHECK OPENROUTER (DeepSeek Cloud)
+        elif os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY"):
+            logger.info("ReasoningAgent: ☁️ Using Cloud OpenRouter (DeepSeek R1)")
+            api = os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")
+            base = "https://openrouter.ai/api/v1" if os.getenv("OPENROUTER_API_KEY") else None
             
-        #     self.client = AsyncOpenAI(api_key=api, base_url=base)
-        #     if os.getenv("OPENROUTER_API_KEY"):
-        #         self.model = "deepseek/deepseek-r1" # Cloud version
+            self.client = AsyncOpenAI(api_key=api, base_url=base)
+            if os.getenv("OPENROUTER_API_KEY"):
+                self.model = "deepseek/deepseek-r1" # Cloud version
 
         # 3. FALLBACK: LOCAL OLLAMA (DeepSeek R1)
-        # else:
-        logger.info("ReasoningAgent: 🦙 Using Local Ollama (DeepSeek R1)")
-        self.client = AsyncOpenAI(
-            api_key="ollama",
-            base_url="http://localhost:11434/v1"
-        )
-        self.model = "deepseek-r1" # Local version
+        else:
+            logger.info("ReasoningAgent: 🦙 Using Local Ollama (DeepSeek R1)")
+            self.client = AsyncOpenAI(
+                api_key="ollama",
+                base_url="http://localhost:11434/v1"
+            )
+            self.model = "deepseek-r1" # Local version
 
         self._graph = self._build_graph()
 

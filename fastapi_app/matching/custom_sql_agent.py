@@ -51,14 +51,14 @@ class CustomSQLAgent:
 
     def _init_llm_client(self):
         """Setup the LLM client based on available env vars"""
-        if os.getenv("GROQ_API_KEY"):
-            logger.info("SQLAgent: ⚡ Using Cloud Groq (Llama-3)")
-            self.client = OpenAI(
-                api_key=os.getenv("GROQ_API_KEY"), 
-                base_url="https://api.groq.com/openai/v1"
-            )
-            self.model = "llama-3.3-70b-versatile"
-        elif os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY"):
+        # if os.getenv("GROQ_API_KEY"):
+        #     logger.info("SQLAgent: ⚡ Using Cloud Groq (Llama-3)")
+        #     self.client = OpenAI(
+        #         api_key=os.getenv("GROQ_API_KEY"), 
+        #         base_url="https://api.groq.com/openai/v1",
+        #     )
+        #     self.model = "llama-3.3-70b-versatile"
+        if os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY"):
             logger.info("SQLAgent: ☁️ Using Cloud (OpenAI/OpenRouter)")
             api_key = os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")
             base_url = "https://openrouter.ai/api/v1" if os.getenv("OPENROUTER_API_KEY") else None
@@ -122,47 +122,79 @@ class CustomSQLAgent:
 
     def find_best_candidates(self, project_description: str) -> AgentMatchResult:
         """
-        The main agentic loop.
+        Agentic loop that progressively simplifies queries.
+        Returns empty if no real matches found.
         """
         logger.info(f"🤖 Agentic SQL Search starting...")
         
         system_prompt = f"""
-        You are an expert SQL Data Analyst and Recruiter.
-        
-        Your Goal: Find the best candidates for the given Project Description by writing and executing SQL queries.
-        
-        {self.schema_context}
-        
-        RULES:
-        1. Always start by writing a SQL query to find relevant candidates. 
-        2. Use the `execute_query` tool to run your SQL.
-        3. If the query returns an error, analyze the error message and call `execute_query` again with the fixed SQL.
-        4. PostgreSQL Specifics: 
-           - Use `ILIKE` for case-insensitive matching.
-           - If a column is an array (like tech_stack), use array operators like `@>` or `ANY`.
-           - Example: `SELECT * FROM candidates WHERE 'python' = ANY(tech_stack)`
-        5. Return the final list of candidates found.
-        
-        Project Description:
-        "{project_description}"
-        """
+    You are an expert SQL Data Analyst and Recruiter.
+
+    **Goal**: Find candidates that ACTUALLY match the project requirements. If no matches exist, that's fine - return empty.
+
+    {self.schema_context}
+
+    **Database Enum Definitions**
+    - readiness_level: 'ready', 'guidance_needed', 'not_ready', 'early_stage'
+    - supervision_level: 'independent', 'standard', 'active_mentorship', 'learning_focused'
+    - portfolio_quality: 'exceptional', 'strong', 'competent', 'junior', 'developing'
+
+    **QUERY STRATEGY**:
+    1. **First try**: Match tech_stack + domains + frameworks specifically
+    2. **If 0 results**: Try just tech_stack (broader)
+    3. **If still 0**: Try just domains
+    4. **If still 0**: Give up and return empty - DON'T force unrelated results
+
+    **PostgreSQL Array Matching (CRITICAL)**:
+    - ❌ WRONG: `'Python' ILIKE ANY(tech_stack)` (ILIKE doesn't work with ANY)
+    - ✅ CORRECT: `tech_stack::text ILIKE '%python%'` (cast to text first)
+    - ✅ ALSO OK: `'Python' = ANY(tech_stack)` (exact case-sensitive match)
+
+    **Examples**:
+    ```sql
+    -- Specific match (try first)
+    SELECT * FROM candidates 
+    WHERE tech_stack::text ILIKE '%python%' 
+    AND domains::text ILIKE '%machine learning%'
+    AND frameworks::text ILIKE '%lightgbm%'
+    ORDER BY vetted_score DESC
+    LIMIT 20;
+
+    -- Broader (if above returns 0)
+    SELECT * FROM candidates 
+    WHERE tech_stack::text ILIKE '%python%'
+    ORDER BY vetted_score DESC
+    LIMIT 20;
+
+    -- Domain-only fallback
+    SELECT * FROM candidates 
+    WHERE domains::text ILIKE '%machine learning%'
+    ORDER BY vetted_score DESC
+    LIMIT 20;
+    ```
+
+    **IMPORTANT**: Do NOT return random candidates. If queries return 0 results, accept it and finish.
+
+    **Project Description**: {project_description}
+    """
 
         messages = [{"role": "system", "content": system_prompt}]
         
         max_turns = 6
-        candidates_found = {} # Dict[str, Any] for deduplication
+        candidates_found = {}
         query_logs = []
+        empty_result_count = 0
         
         for turn in range(max_turns):
-            logger.info(f"🔄 Turn {turn + 1}")
+            logger.info(f"🔄 Turn {turn + 1} (Empty streak: {empty_result_count})")
             
             try:
-                # 1. Ask LLM
+                # Ask LLM
                 response = self._call_llm(messages, tools=[EXECUTE_QUERY_TOOL])
                 msg = response.choices[0].message
                 messages.append(msg)
 
-                # 2. Handle Tool Calls (SQL Execution)
+                # Handle Tool Calls
                 if msg.tool_calls:
                     for tool_call in msg.tool_calls:
                         if tool_call.function.name == "execute_query":
@@ -171,68 +203,78 @@ class CustomSQLAgent:
                             try:
                                 args = json.loads(tool_call.function.arguments)
                                 sql_query = args["query"]
-                                logger.info(f"📜 Executing SQL: {sql_query}")
+                                logger.info(f"📜 SQL: {sql_query[:150]}...")
                                 query_logs.append(f"SQL: {sql_query}")
                             except:
-                                error_msg = "Invalid JSON arguments for tool."
                                 messages.append({
                                     "role": "tool", 
                                     "tool_call_id": tool_call.id, 
-                                    "content": error_msg
+                                    "content": "Invalid JSON in function arguments"
                                 })
                                 continue
 
-                            # Execute in DB
+                            # Execute Query
                             try:
                                 db_results = self.db.execute_query(sql_query)
-                                result_str = json.dumps(db_results, default=str)
+                                result_count = len(db_results) if db_results else 0
                                 
-                                if len(result_str) > 5000:
-                                    result_str = result_str[:5000] + "... (truncated)"
+                                logger.info(f"   -> {result_count} rows returned")
                                 
-                                logger.info(f"   -> Got {len(db_results) if db_results else 0} rows")
+                                # Track empty results
+                                if result_count == 0:
+                                    empty_result_count += 1
+                                    feedback = f"Query returned 0 results (attempt {empty_result_count}). Try simplifying: remove strict filters, use broader tech_stack::text ILIKE '%keyword%' matching, or try domain-only search."
+                                else:
+                                    empty_result_count = 0  # Reset on success
+                                    feedback = json.dumps(db_results, default=str)
+                                    if len(feedback) > 5000:
+                                        feedback = feedback[:5000] + "... (truncated)"
                                 
                                 messages.append({
                                     "role": "tool",
                                     "tool_call_id": tool_call.id,
-                                    "content": result_str
+                                    "content": feedback
                                 })
                                 
-                                # Accumulate candidates
-                                if db_results and isinstance(db_results, list):
+                                # Store candidates
+                                if db_results:
                                     for r in db_results:
                                         c_id = r.get('candidate_id') or r.get('id')
                                         if c_id:
                                             candidates_found[c_id] = r
-                                            
-                                    logger.info(f"   -> Pool size: {len(candidates_found)} unique candidates")
+                                    logger.info(f"   -> Total pool: {len(candidates_found)} candidates")
 
                             except Exception as db_err:
                                 logger.error(f"❌ DB Error: {db_err}")
-                                query_logs.append(f"DB Error: {str(db_err)}")
+                                empty_result_count += 1
                                 messages.append({
                                     "role": "tool",
                                     "tool_call_id": tool_call.id,
-                                    "content": f"DATABASE ERROR: {str(db_err)}. Please correct your SQL query and try again."
+                                    "content": f"DATABASE ERROR: {str(db_err)}. Fix the SQL syntax (hint: use tech_stack::text ILIKE for arrays) and retry."
                                 })
 
                 else:
-                    # 3. No tool call? The LLM is done.
-                    logger.info("🛑 LLM decided to finish.")
+                    # LLM finished
+                    logger.info("🛑 LLM finished")
                     break
                     
             except Exception as e:
-                logger.error(f"Agent Loop Panic: {e}")
+                logger.error(f"Loop error: {e}")
                 break
 
-        # Final Parsing
+        # Return whatever was found (could be empty)
+        final_count = len(candidates_found)
+        if final_count == 0:
+            logger.warning("⚠️ No candidates matched the criteria")
+        else:
+            logger.info(f"🎯 Found {final_count} matching candidates")
+        
         return AgentMatchResult(
             candidates=self._to_candidate_matches(list(candidates_found.values())),
             extracted_criteria={},
             vector_query=project_description,
             query_logs=query_logs
         )
-
     def _to_candidate_matches(self, results: List[Dict]) -> List[CandidateMatch]:
         """Convert raw DB rows into pydantic models"""
         matches = []

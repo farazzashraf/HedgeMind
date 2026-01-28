@@ -184,7 +184,9 @@ class GoogleEmbedderClient(ModelClient):
             
         # Set default model if not provided
         if "model" not in final_model_kwargs:
-            final_model_kwargs["model"] = "text-embedding-004"
+            # final_model_kwargs["model"] = "text-embedding-004"
+            final_model_kwargs["model"] = "gemini-embedding-001"
+
             
         return final_model_kwargs
 

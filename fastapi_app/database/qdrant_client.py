@@ -1221,6 +1221,7 @@ class QdrantVectorDB:
                 "readiness_level": point.payload.get("readiness_level")
             }
             for point in results[0]
+            if point.payload.get("candidate_id") == candidate_id
         ]
 
     def delete_unified_candidate(self, candidate_id: str):
@@ -1456,49 +1457,6 @@ class SemanticSearch:
             candidate_id=candidate_id,
             project_id=project_id,
             file_type=file_type
-        )
-
-    def match_job_to_candidates(
-        self,
-        job_description: str,
-        required_skills: List[str] = None,
-        preferred_domains: List[str] = None,
-        min_vetted_score: int = 60,
-        limit: int = 20
-    ) -> List[Dict[str, Any]]:
-        """
-        Match a job posting to the best candidates
-
-        Combines semantic similarity with structured filtering.
-
-        Args:
-            job_description: Full job description text
-            required_skills: Must-have technologies
-            preferred_domains: Preferred industry experience
-            min_vetted_score: Minimum candidate score
-            limit: Max results
-
-        Returns:
-            Ranked list of matching candidates
-        """
-        # Build comprehensive query
-        query_parts = [job_description]
-        if required_skills:
-            query_parts.append(
-                f"Required skills: {', '.join(required_skills)}")
-        if preferred_domains:
-            query_parts.append(
-                f"Domain experience: {', '.join(preferred_domains)}")
-
-        full_query = "\n".join(query_parts)
-
-        return self.find_similar_candidates(
-            query=full_query,
-            limit=limit,
-            min_score=0.6,  # Slightly lower threshold for job matching
-            min_vetted_score=min_vetted_score,
-            tech_stack=required_skills,
-            domains=preferred_domains
         )
 
     def find_candidates_by_project_type(

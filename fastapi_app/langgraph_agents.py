@@ -80,8 +80,8 @@ def qdrant_retrieve(
     query: str,
     candidate_id: Optional[str] = None,
     project_id: Optional[str] = None,
-    top_k: int = 15, 
-    score_threshold: float = 0.05, 
+    top_k: int = 5, 
+    score_threshold: float = 0.1, 
     file_type: Optional[str] = None
 ) -> List[Dict[str, Any]]:
     """Retrieve relevant documents from Qdrant using semantic similarity."""
@@ -91,7 +91,7 @@ def qdrant_retrieve(
             return []
 
         if _GP_EMBEDDER_CACHE is None:
-             _GP_EMBEDDER_CACHE = get_embedder(embedder_type="google")
+             _GP_EMBEDDER_CACHE = get_embedder(embedder_type="ollama")
         
         query_vec = _GP_EMBEDDER_CACHE(query)
         if hasattr(query_vec, 'data'):
@@ -203,21 +203,6 @@ class LangGraphAgents:
         self.llm_fallback = ChatOpenAI(model=self.fallback_model, api_key=api_key, base_url=base_url, temperature=0.1, max_tokens=4096, streaming=False, model_kwargs={"stream": False})
 
     def _switch_to_next_provider(self) -> bool:
-        current = self.provider_index
-        for i in range(current + 1, len(self.provider_order)):
-            candidate = self.provider_order[i]
-            if candidate == "openrouter" and not self.openrouter_key: continue
-            if candidate == "groq" and not self.groq_key: continue
-            if candidate == "ollama": logger.info("Reaching final local fallback: Ollama")
-
-            self.provider = candidate
-            self.provider_index = i
-            logger.warning(f"Switching LLM provider to: {self.provider}")
-            self._init_llm_clients()
-            return True
-        return False
-
-    def _switch_to_next_provider(self) -> bool:
         """Attempts to switch to the next available provider in the chain."""
         current = self.provider_index
         for i in range(current + 1, len(self.provider_order)):
@@ -227,8 +212,8 @@ class LangGraphAgents:
             if candidate == "openrouter" and not self.openrouter_key: continue
             if candidate == "groq" and not self.groq_key: continue
             
-            if candidate == "ollama": 
-                logger.info("⚠️ Falling back to local Ollama")
+            # if candidate == "ollama": 
+            #     logger.info("⚠️ Falling back to local Ollama")
 
             self.provider = candidate
             self.provider_index = i
@@ -267,8 +252,6 @@ class LangGraphAgents:
             if "402" in error_str or "payment_required" in error_str or "credits" in error_str:
                 logger.warning(f"💰 Provider {self.provider} rejected due to payment/credits: {e}")
                 
-                # Attempt 1: Try drastically reducing tokens on same provider (if it's a "requested X > affordable Y" issue)
-                # But mostly better to just switch.
                 if self._switch_to_next_provider():
                      return self._invoke_llm(agent_type, messages, config, tools)
                 else:
@@ -335,170 +318,198 @@ class LangGraphAgents:
             logger.error(f"❌ Architect node failed: {e}"); raise
 
     # =========================================================================
-    # AGENT 2: DETECTIVE
+    # AGENT 2: INVESTIGATOR (Combined Detective + Analyst)
     # =========================================================================
-    def detective_node(self, state: ProjectAnalysisState) -> ProjectAnalysisState:
-        logger.info(f"🕵️ Agent 2: Detective - Analyzing {state.project_id}")
-        
-        # We change the persona from "Reasoning Engine" to "Codebase Auditor"
-        system_prompt = """You are a Senior Codebase Auditor. 
-        Your job is to create a list of TECHNICAL VERIFICATION TASKS based on the profile provided.
-        
-        STRICT RULES:
-        1. QUESTIONS MUST BE ANSWERABLE BY READING CODE ONLY.
-        2. DO NOT ask "Why" questions (e.g., "Why did you choose React?").
-        3. DO NOT ask about user behavior, future plans, or team dynamics.
-        4. FOCUS on: Implementation patterns, specific libraries used, security checks, and error handling.
-        
-        EXAMPLES:
-        - BAD: "Why did the developer use JWT?" (Requires human intent)
-        - GOOD: "Does the auth implementation handle token refresh?" (Verifiable in code)
-        - BAD: "Is the code easy to maintain?" (Subjective)
-        - GOOD: "Are there docstrings in the API endpoints?" (Verifiable in code)
-
-        Return ONLY a JSON array of strings."""
-        
-        # We explicitly ask for "Evidence Tasks" instead of just "Questions"
-        user_prompt = f"TECHNICAL SKILLS PROFILE:\n{state.blueprint}\n\nGenerate a list of code-verification tasks as a JSON array."
-        
-        messages = [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
-        response = self._get_llm("reasoning").invoke(messages)
-        
-        try:
-            json_match = re.search(r'\[.*\]', response.content, re.DOTALL)
-            state.questions = json.loads(json_match.group()) if json_match else [response.content]
-        except: 
-            state.questions = [response.content]
-            
-        logger.info(f"✅ Generated {len(state.questions)} verification tasks")
-        return state
-
-    # =========================================================================
-    # AGENT 3: ANALYST (FIXED: Handles Raw JSON Output)
-    # =========================================================================
-    def analyst_node(self, state: ProjectAnalysisState) -> ProjectAnalysisState:
+    def investigator_node(self, state: ProjectAnalysisState) -> ProjectAnalysisState:
         """
-        Analyst Agent: Strictly finds evidence and prevents JSON leakage in final answer.
+        Combined Detective + Analyst: Adaptively investigates codebase claims.
         """
         start_time = time.time()
-        logger.info(f"👨‍⚖️ Agent 3: Analyst - Agentic Investigation for {state.project_id}")
-
+        logger.info(f"🔍 Agent 2: Investigator - Investigating {state.project_id}")
+        
+        # Track all searches for logging
+        search_log = []
+        
         @tool
         def search_codebase(query: str) -> str:
-            """Search the project codebase for evidence."""
+            """Search the project codebase for evidence. 
+            Args:
+                query: The keyword or code snippet to search for (e.g., "JWT", "Redis cache", "pytest")
+            """
             cid = state.metadata.get('candidate_id')
             pid = state.project_id
-            logger.info(f"    🔍 Qdrant Query: '{query}'")
+            
+            # LOG: Question being asked
+            logger.info(f"    📝 Q{len(search_log)+1}: Searching for '{query}'")
 
             results = qdrant_retrieve(
                 query=query, 
                 project_id=pid, 
                 candidate_id=cid,
-                top_k=3, 
-                score_threshold=0.05 
+                top_k=5,            
+                score_threshold=0.1
             )
             
             if results:
+                # LOG: Answer summary
+                files_found = [r.get('file_path', 'unknown') for r in results]
+                logger.info(f"    ✅ A{len(search_log)+1}: Found {len(results)} matches in: {', '.join(files_found[:3])}")
+                
                 formatted = []
                 for r in results:
                     path = r.get('file_path', 'unknown')
                     state.files_used.add(path)
-                    formatted.append(f"--- File: {path} ---\n{r.get('text', '')[:1500]}")
-                return "\n\n".join(formatted)
+                    code_snippet = r.get('text', '')[:1000]
+                    formatted.append(f"File: {path}\nContent:\n{code_snippet}")
+                
+                # Store in search log
+                search_log.append({
+                    "query": query,
+                    "found": True,
+                    "file_count": len(results),
+                    "files": files_found
+                })
+                    
+                return "\n---\n".join(formatted)
             else:
+                # LOG: No results
+                logger.info(f"    ❌ A{len(search_log)+1}: No matches found for '{query}'")
+                
+                search_log.append({
+                    "query": query,
+                    "found": False,
+                    "file_count": 0,
+                    "files": []
+                })
+                
                 return "No matching code found."
-
+        
         llm_with_tools = self._get_llm("supported").bind_tools([search_codebase])
-        full_evidence_report = []
+        
+        system_prompt = """You are a Code Auditor performing technical verification.
 
-        for i, question in enumerate(state.questions, 1):
-            logger.info(f"  🔍 Investigating Q{i}: {question}")
-            
-            history = [
-                SystemMessage(content="""You are a Forensic Code Investigator.
-                Your goal is to verify technical claims by searching the codebase.
+INPUT: A technical blueprint listing claims about a codebase.
+TOOL: search_codebase(query) - semantic search returning file paths + code snippets.
 
-                PROTOCOL:
-                1. You MUST use the `search_codebase` tool to find proof.
-                2. If you find code: Quote the file path and a snippet of the logic.
-                3. If the tool returns "No matching code": STOP. Do not make up an answer. State "No evidence found in codebase."
-                4. Do not assume intent. Only report what strictly exists in the files.
-                """),
-                HumanMessage(content=f"Verify this item: {question}")
-            ]
+INVESTIGATION PROTOCOL:
+1. Read the blueprint and identify 10-15 TESTABLE claims (e.g., "Uses Redis for caching")
+2. For each claim, perform 1-2 searches with specific questions
+3. Record findings in this EXACT format:
 
-            final_answer = ""
-            for turn in range(3):
-                ai_msg = llm_with_tools.invoke(history)
-                history.append(ai_msg)
+   CLAIM: [Original statement from blueprint]
+   SEARCH: [Question(s) used]
+   FINDING: [Quote file path + relevant code snippet, OR "No evidence found"]
+   VERDICT: [VERIFIED / PARTIAL / NOT FOUND]
 
-                # 1. Check for NATIVE Tool Call
-                if ai_msg.tool_calls:
-                    for tool_call in ai_msg.tool_calls:
-                        if tool_call.get("name") == "search_codebase":
-                            try:
-                                tool_output = search_codebase.invoke(tool_call)
-                                history.append(ToolMessage(content=tool_output, tool_call_id=tool_call.get("id")))
-                            except Exception as e:
-                                history.append(ToolMessage(content=f"Error: {e}", tool_call_id=tool_call.get("id")))
-                    continue # Loop again to let LLM interpret result
+SEARCH STRATEGY:
+- Use concrete terms: "Redis", "cache", "JWT", "test", "docker"
+- Avoid generic terms: "architecture", "implementation", "code quality"
+- If first search fails, try ONE alternate keyword, then move on
+- Maximum 2 searches per claim
 
-                # 2. Check for HALLUCINATED JSON (Raw text that looks like a tool call)
-                # This fixes the issue where the user sees {"name":...} as the answer
-                content_clean = ai_msg.content.strip()
-                # Remove markdown code blocks if present
-                if content_clean.startswith("```"):
-                     content_clean = re.sub(r"^```[a-z]*\s*", "", content_clean)
-                     content_clean = re.sub(r"\s*```$", "", content_clean)
-                
-                # Regex to find JSON object structure
-                json_match = re.search(r'\{.*"name":\s*"search_codebase".*\}', content_clean, re.DOTALL)
-                
-                if json_match:
-                    try:
-                        data = json.loads(json_match.group())
-                        if "parameters" in data and "query" in data["parameters"]:
-                            logger.info(f"    🛠️ Detected Raw JSON Tool Call: {data['parameters']['query']}")
-                            tool_output = search_codebase.invoke(data["parameters"])
-                            
-                            # Append result as if it were a conversation
-                            # We use HumanMessage here to simulate the 'System/Tool' response for non-native models
-                            history.append(HumanMessage(content=f"TOOL RESULT for '{data['parameters']['query']}':\n{tool_output}"))
-                            continue # Loop again to let LLM interpret result
-                    except Exception as e:
-                        logger.warning(f"    ⚠️ JSON parse failed: {e}")
-                
-                # 3. If we get here, it's likely the Final Answer
-                final_answer = ai_msg.content
+STOPPING RULES:
+- After investigating 5 claims, OR
+- After 10 total searches, OR  
+- When no more testable claims remain
+
+EXAMPLES:
+
+Bad Search: search_codebase("architecture patterns")  # Too vague
+Good Search: search_codebase("is this a factory pattern")
+
+Bad Verdict: "The code seems to implement auth well"  # Subjective
+Good Verdict: "VERIFIED: auth.py implements JWT validation at line 47"
+
+OUTPUT FORMAT:
+Return ONLY the investigation results in the format above. No preamble."""
+        
+        history = [
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=f"BLUEPRINT:\n{state.blueprint}\n\nBegin investigation.")
+        ]
+        
+        # LOG: Starting investigation
+        logger.info(f"    📋 Blueprint to investigate:\n{state.blueprint[:300]}...")
+        
+        search_count = 0
+        max_searches = 10
+        
+        for turn in range(15):  # Max 15 turns (allows for retries)
+            # Safety valve: Stop if context gets too long
+            if len(history) > 25:
+                logger.warning(f"⚠️ Investigation exceeded context limit at turn {turn+1}")
+                logger.info(f"   📋 Completed searches: {[s['query'] for s in search_log]}")
+                final_msg = HumanMessage(content="SYSTEM: Maximum turns reached. Summarize all findings now in the specified format.")
+                history.append(final_msg)
+                final = llm_with_tools.invoke(history)
+                state.evidence = final.content
                 break
             
-            # FINAL SAFETY CHECK: If the answer still looks like a JSON tool call, reject it.
-            if '{"name":' in final_answer or '"search_codebase"' in final_answer:
-                final_answer = "Analysis Inconclusive: Agent failed to interpret tool results."
-
-            if not final_answer:
-                final_answer = "No evidence found (Time out)."
-
-            logger.info(f"    🏁 Final Result Q{i}: {final_answer[:50]}...")
-            full_evidence_report.append(f"## Question: {question}\n\nEvidence Found:\n{final_answer}")
-
-        state.evidence = "\n\n".join(full_evidence_report)
+            try:
+                ai_msg = llm_with_tools.invoke(history)
+            except Exception as e:
+                logger.error(f"❌ LLM invocation failed: {e}")
+                state.evidence = "Investigation failed due to LLM error."
+                break
+                
+            history.append(ai_msg)
+            
+            # Check if agent is done (no tool calls)
+            if not ai_msg.tool_calls:
+                # LOG: Agent reached conclusion
+                logger.info(f"    🏁 Investigation complete: Agent provided final analysis after {search_count} searches")
+                state.evidence = ai_msg.content
+                break
+            
+            # Execute tool calls
+            for tool_call in ai_msg.tool_calls:
+                if tool_call.get("name") == "search_codebase":
+                    search_count += 1
+                    
+                    # Hard limit on searches
+                    if search_count > max_searches:
+                        logger.warning(f"⚠️ Search limit ({max_searches}) reached after turn {turn+1}")
+                        logger.info(f"   📋 Searches performed: {[s['query'] for s in search_log]}")
+                        final_msg = HumanMessage(content="SYSTEM: Search budget exhausted. Finalize your report with current findings.")
+                        history.append(final_msg)
+                        final = llm_with_tools.invoke(history)
+                        state.evidence = final.content
+                        return state
+                    
+                    try:
+                        result = search_codebase.invoke(tool_call)
+                        history.append(ToolMessage(content=result, tool_call_id=tool_call.get("id")))
+                    except Exception as e:
+                        error_msg = f"Search error: {e}"
+                        logger.warning(f"⚠️ {error_msg}")
+                        history.append(ToolMessage(content=error_msg, tool_call_id=tool_call.get("id")))
+        
         duration = time.time() - start_time
-        logger.info(f"✅ Analyst Node Finished in {duration:.2f}s")
+        
+        # LOG: Final investigation summary
+        successful_searches = sum(1 for s in search_log if s["found"])
+        logger.info(f"✅ Investigator completed in {duration:.2f}s")
+        logger.info(f"   📊 Statistics: {search_count} searches, {successful_searches} found results, {search_count - successful_searches} found nothing")
+        
+        # Store search log in metadata for debugging
+        if "search_history" not in state.metadata:
+            state.metadata["search_history"] = []
+        state.metadata["search_history"].extend(search_log)
+        
         return state
 
     # =========================================================================
-    # AGENT 4: REPORTER
+    # AGENT 3: REPORTER
     # =========================================================================
     def reporter_node(self, state: ProjectAnalysisState) -> ProjectAnalysisState:
         start_time = time.time()
-        logger.info(f"📋 Agent 4: Reporter - Generating report for {state.project_id}")
+        logger.info(f"📋 Agent 3: Reporter - Generating report for {state.project_id}")
         try:
             system_prompt = """You are a Technical Auditor writing a final compliance report.
         
         INPUTS:
         1. Blueprint: What the code *claimed* to do.
-        2. Evidence: What the Analyst *actually found* in the code.
+        2. Evidence: What the Investigator *actually found* in the code.
         
         YOUR JOB:
         Compare the claims vs. the evidence.
@@ -519,10 +530,10 @@ class LangGraphAgents:
             logger.error(f"❌ Reporter node failed: {e}"); raise
 
     # =========================================================================
-    # AGENT 5: BIOGRAPHER
+    # AGENT 4: BIOGRAPHER
     # =========================================================================
     def biographer_node(self, state: CandidateAssessmentState) -> CandidateAssessmentState:
-        logger.info("✍️ Agent 5: Biographer - Synthesizing narrative")
+        logger.info("✍️ Agent 4: Biographer - Synthesizing narrative")
         project_reports = "\n\n".join([f"## Project {i+1}: {p.repo_url}\n{p.report}" for i, p in enumerate(state.projects)])
         system_prompt = """You are a CTO looking for patterns in a developer's work history.
         You have reports from multiple projects.
@@ -541,91 +552,343 @@ class LangGraphAgents:
         return state
 
     # =========================================================================
-    # AGENT 6: ENCODER
+    # AGENT 5: ENCODER
     # =========================================================================
     def encoder_node(self, state: CandidateAssessmentState) -> CandidateAssessmentState:
-        logger.info("🔢 Agent 6: Encoder - Extracting structured data")
+        logger.info("🔢 Agent 5: Encoder - Extracting structured data")
         context = f"BIO:\n{state.biography}\nREPORTS:\n{json.dumps([p.report for p in state.projects])}"
         
-        # Valid enum values for readiness_level in Supabase
+        # Valid enum values
         VALID_READINESS_LEVELS = ['ready', 'guidance_needed', 'not_ready', 'early_stage']
+        VALID_SUPERVISION_LEVELS = ['independent', 'standard', 'active_mentorship', 'learning_focused']
+        VALID_PORTFOLIO_QUALITY = ['exceptional', 'strong', 'competent', 'junior', 'developing']
         
-        system_prompt = """Extract valid JSON only. Schema:
+        system_prompt = """You are a Data Extraction Specialist. 
+Extract structured data from the candidate's analysis. Return STRICT JSON only.
+
+JSON SCHEMA:
 {
     "vetted_score": <int 0-100>,
     "readiness_level": <enum: "ready" | "guidance_needed" | "not_ready" | "early_stage">,
+    "supervision_level": <enum: "independent" | "standard" | "active_mentorship" | "learning_focused">,
+    "portfolio_quality": <enum: "exceptional" | "strong" | "competent" | "junior" | "developing">,
+    "estimated_hourly_rate": <number 15-150>,
+    "primary_strengths": [<str>],
     "tech_stack": [<str>],
     "domains": [<str>],
-    "frameworks": [<str>]
+    "frameworks": [<str>],
+    "best_for_projects": [<str>]
 }
-IMPORTANT: readiness_level MUST be one of: ready, guidance_needed, not_ready, early_stage"""
+
+DEFINITIONS & RULES:
+- vetted_score: 0-100 technical competency score based on code evidence.
+- supervision_level: 'independent' (Lead), 'standard' (Senior), 'active_mentorship' (Mid), 'learning_focused' (Junior).
+- portfolio_quality: 'exceptional' (Top 1%), 'strong' (Top 10%), 'competent' (Avg), 'junior' (Beginner).
+- primary_strengths: List exactly 3-5 DISTINCT technical or architectural strengths found in the code (e.g., "Event-Driven Architecture", "High Test Coverage", "Clean API Design"). AVOID generic terms like "Hard working".
+- best_for_projects: Specific project types (e.g., "MVP Development", "Legacy Migration", "High-Scale Systems").
+- estimated_hourly_rate: Fair market rate USD based on quality.
+
+CRITICAL VALIDATION:
+1. readiness_level, supervision_level, and portfolio_quality MUST match their specific enums exactly.
+2. primary_strengths must be specific and evidence-based.
+3. Do not include Markdown formatting (```json) in output."""
         
         messages = [SystemMessage(content=system_prompt), HumanMessage(content=context)]
         response = self._get_llm("reasoning").invoke(messages)
+        
         try:
+            # Clean response
             content = re.sub(r"```json\s*|```\s*", "", response.content)
             start, end = content.find("{"), content.rfind("}")
             if start != -1 and end != -1: content = content[start:end+1]
+            
             state.encoded_data = json.loads(content)
             
-            # Validate and normalize readiness_level
-            raw_level = state.encoded_data.get("readiness_level", "").lower().replace(" ", "_")
-            if raw_level not in VALID_READINESS_LEVELS:
-                logger.warning(f"Invalid readiness_level '{raw_level}', defaulting to 'guidance_needed'")
+            # --- VALIDATION & NORMALIZATION ---
+            
+            # 1. Readiness Level
+            raw_ready = state.encoded_data.get("readiness_level", "").lower().replace(" ", "_")
+            if raw_ready not in VALID_READINESS_LEVELS:
+                logger.warning(f"Invalid readiness '{raw_ready}', defaulting to 'guidance_needed'")
                 state.encoded_data["readiness_level"] = "guidance_needed"
             else:
-                state.encoded_data["readiness_level"] = raw_level
+                state.encoded_data["readiness_level"] = raw_ready
+
+            # 2. Supervision Level
+            raw_super = state.encoded_data.get("supervision_level", "").lower().replace(" ", "_")
+            if raw_super not in VALID_SUPERVISION_LEVELS:
+                state.encoded_data["supervision_level"] = "active_mentorship"
+            else:
+                state.encoded_data["supervision_level"] = raw_super
                 
+            # 3. Portfolio Quality
+            raw_quality = state.encoded_data.get("portfolio_quality", "").lower()
+            if raw_quality not in VALID_PORTFOLIO_QUALITY:
+                state.encoded_data["portfolio_quality"] = "competent"
+            else:
+                state.encoded_data["portfolio_quality"] = raw_quality
+
+            # 4. Primary Strengths Safety Check
+            if "primary_strengths" not in state.encoded_data or not isinstance(state.encoded_data["primary_strengths"], list):
+                state.encoded_data["primary_strengths"] = []
+                
+            # 5. Hourly Rate (Normalize)
+            try:
+                rate = float(state.encoded_data.get("estimated_hourly_rate", 30))
+                state.encoded_data["estimated_hourly_rate"] = max(15, min(150, rate))
+            except:
+                state.encoded_data["estimated_hourly_rate"] = 30.0
+
         except Exception as e:
             logger.error(f"JSON parse failed: {e}")
-            state.encoded_data = {"error": "parse_failed", "readiness_level": "guidance_needed"}
-        logger.info("✅ Data extracted")
+            # Fallback data structure
+            state.encoded_data = {
+                "error": "parse_failed",
+                "vetted_score": 50,
+                "readiness_level": "guidance_needed",
+                "supervision_level": "active_mentorship",
+                "portfolio_quality": "competent",
+                "estimated_hourly_rate": 30.0,
+                "primary_strengths": ["Code Analysis Inconclusive"],
+                "tech_stack": [],
+                "domains": []
+            }
+            
+        logger.info(f"✅ Data extracted: Score={state.encoded_data.get('vetted_score')}")
         return state
 
     # =========================================================================
-    # AGENT 7: PERSISTENCE
+    # AGENT 6: PERSISTENCE
     # =========================================================================
     def persistence_node(self, state: CandidateAssessmentState) -> CandidateAssessmentState:
         if not DATABASE_AVAILABLE:
+            logger.warning("Persistence skipped: DATABASE NOT AVAILABLE")
             state.metadata["persistence_status"] = "skipped"
             return state
-            
-        logger.info("💾 Agent 7: Persistence")
+
+        logger.info("💾 Agent 6: Persistence - Saving SQL and Vectors")
+
+        supabase_success = False
+        qdrant_success = False
+        errors = []
+
         try:
             db = get_supabase_client()
             vector_db = get_qdrant_client()
             
-            repo_urls = [p.repo_url for p in state.projects if p.repo_url]
-            data = { "id": state.candidate_id, "repo_urls": repo_urls, "project_count": len(state.projects), **state.encoded_data }
-            try: db.create_candidate(data)
-            except Exception as e: logger.error(f"Supabase failed: {e}")
-
-            # Note: Embedding and Qdrant logic is abbreviated here but assumed unchanged from previous versions
-            # ... (Qdrant logic) ...
+            # SWITCHED to Ollama Embedder as requested
+            try:
+                embedder = get_embedder(embedder_type="ollama") 
+                logger.info("✅ Ollama Embedder loaded successfully")
+            except Exception as e:
+                logger.error(f"❌ Ollama Embedder initialization failed: {e}")
+                embedder = None
             
-            state.metadata["persistence_status"] = "success"
+            # --- PART 1: SUPABASE (SQL) ---
+            repo_urls = [p.repo_url for p in state.projects if p.repo_url]
+            
+            sql_data = { 
+                "id": state.candidate_id, 
+                "repo_urls": repo_urls, 
+                "project_count": len(state.projects),
+                **state.encoded_data 
+            }
+            
+            try: 
+                db.create_candidate(sql_data)
+                logger.info(f"   ✓ Supabase: Saved candidate {state.candidate_id}")
+                supabase_success = True
+            except Exception as e: 
+                error_msg = f"Supabase failed: {e}"
+                logger.error(error_msg)
+                errors.append(error_msg)
+
+            # --- PART 2: VECTOR (Qdrant) ---
+            
+            def get_embedding_safe(text_input):
+                """Generates embeddings using ONLY the Ollama embedder."""
+                if not text_input or not str(text_input).strip():
+                    return None
+                
+                if not embedder:
+                    logger.error("⚠️ No Ollama embedder available for vector storage")
+                    return None
+
+                try:
+                    # Note: Local Ollama does not require rate limit sleep
+                    res = embedder(text_input)
+                    if hasattr(res, 'data') and res.data and len(res.data) > 0:
+                        return res.data[0].embedding if hasattr(res.data[0], 'embedding') else res.data[0]
+                    elif isinstance(res, list):
+                        return res
+                except Exception as e:
+                    logger.error(f"⚠️ Embedding failed: {e}")
+                
+                return None
+
+            try:
+                # A. Store Biography (Specialized + Unified)
+                full_bio = state.biography
+                bio_vec = get_embedding_safe(full_bio)
+                
+                if bio_vec:
+                    vector_db.store_biography(
+                        candidate_id=state.candidate_id,
+                        biography_text=full_bio,
+                        embedding=bio_vec,
+                        metadata={"score": state.encoded_data.get("vetted_score")}
+                    )
+                    
+                    vector_db.store_unified_profile(
+                        candidate_id=state.candidate_id,
+                        content_type="biography",
+                        text=full_bio,
+                        embedding=bio_vec,
+                        vetted_score=state.encoded_data.get("vetted_score")
+                    )
+                    logger.info(f"   ✓ Qdrant: Stored Biography (Dual Write)")
+
+                # B. Store Projects
+                for p in state.projects:
+                    # Blueprint
+                    if p.blueprint:
+                        bp_vec = get_embedding_safe(p.blueprint)
+                        if bp_vec:
+                            vector_db.store_blueprint(
+                                candidate_id=state.candidate_id,
+                                project_id=p.project_id,
+                                blueprint_text=p.blueprint,
+                                embedding=bp_vec,
+                                tech_stack=state.encoded_data.get("tech_stack")
+                            )
+                            vector_db.store_unified_profile(
+                                candidate_id=state.candidate_id,
+                                content_type="blueprint",
+                                project_id=p.project_id,
+                                text=p.blueprint,
+                                embedding=bp_vec,
+                                tech_stack=state.encoded_data.get("tech_stack"),
+                                vetted_score=state.encoded_data.get("vetted_score")
+                            )
+
+                    # Evidence
+                    if p.evidence:
+                        ev_vec = get_embedding_safe(p.evidence)
+                        if ev_vec:
+                            vector_db.store_evidence(
+                                candidate_id=state.candidate_id,
+                                project_id=p.project_id,
+                                evidence_text=p.evidence,
+                                embedding=ev_vec
+                            )
+                            vector_db.store_unified_profile(
+                                candidate_id=state.candidate_id,
+                                content_type="evidence",
+                                project_id=p.project_id,
+                                text=p.evidence,
+                                embedding=ev_vec,
+                                vetted_score=state.encoded_data.get("vetted_score")
+                            )
+
+                    # Report
+                    if p.report:
+                        rpt_vec = get_embedding_safe(p.report)
+                        if rpt_vec:
+                            vector_db.store_report(
+                                candidate_id=state.candidate_id,
+                                project_id=p.project_id,
+                                report_text=p.report,
+                                embedding=rpt_vec,
+                                vetted_score=state.encoded_data.get("vetted_score"),
+                                readiness_level=state.encoded_data.get("readiness_level")
+                            )
+                            vector_db.store_unified_profile(
+                                candidate_id=state.candidate_id,
+                                content_type="report",
+                                project_id=p.project_id,
+                                text=p.report,
+                                embedding=rpt_vec,
+                                vetted_score=state.encoded_data.get("vetted_score")
+                            )
+
+                # C. Store Skills
+                skills_text = "\n".join([
+                    f"Tech Stack: {', '.join(state.encoded_data.get('tech_stack', []))}",
+                    f"Domains: {', '.join(state.encoded_data.get('domains', []))}",
+                    f"Primary Strengths: {', '.join(state.encoded_data.get('primary_strengths', []))}",
+                    f"Best For: {', '.join(state.encoded_data.get('best_for_projects', []))}"
+                ])
+                skills_vec = get_embedding_safe(skills_text)
+                
+                if skills_vec:
+                    opps = state.encoded_data.get("best_for_projects", [])
+                    
+                    vector_db.store_skills(
+                        candidate_id=state.candidate_id,
+                        skills_text=skills_text,
+                        embedding=skills_vec,
+                        tech_stack=state.encoded_data.get("tech_stack"),
+                        domains=state.encoded_data.get("domains"),
+                        freelance_opportunities=opps, 
+                        vetted_score=state.encoded_data.get("vetted_score")
+                    )
+                    
+                    vector_db.store_unified_profile(
+                        candidate_id=state.candidate_id,
+                        content_type="skills",
+                        text=skills_text,
+                        embedding=skills_vec,
+                        tech_stack=state.encoded_data.get("tech_stack"),
+                        domains=state.encoded_data.get("domains"),
+                        vetted_score=state.encoded_data.get("vetted_score")
+                    )
+                    logger.info(f"   ✓ Qdrant: Stored Skills (Dual Write)")
+                
+                qdrant_success = True
+
+            except Exception as e:
+                error_msg = f"Qdrant failed: {e}"
+                logger.error(error_msg)
+                errors.append(error_msg)
+
+            # --- PART 3: FINAL STATUS ---
+            if supabase_success and qdrant_success:
+                state.metadata["persistence_status"] = "success"
+                logger.info("✅ Persistence complete - All data saved")
+            elif supabase_success or qdrant_success:
+                state.metadata["persistence_status"] = "partial"
+                logger.warning(f"⚠️ Persistence partial: {errors}")
+            else:
+                state.metadata["persistence_status"] = "error"
+                logger.error("❌ Persistence failed completely")
+
         except Exception as e:
-            logger.error(f"❌ Persistence failed: {e}")
+            logger.error(f"❌ Persistence Critical Fail: {e}")
             state.metadata["persistence_status"] = "error"
+            
         return state
 
+
 def create_assessment_workflow():
+    """Create the LangGraph workflow with the investigator agent."""
     agents = LangGraphAgents()
     workflow = StateGraph(CandidateAssessmentState)
+    
+    # Add nodes - NOTE: Using 'investigator' instead of separate detective/analyst
     workflow.add_node("architect", agents.architect_node)
-    workflow.add_node("detective", agents.detective_node)
-    workflow.add_node("analyst", agents.analyst_node)
+    workflow.add_node("investigator", agents.investigator_node)  # Combined agent
     workflow.add_node("reporter", agents.reporter_node)
     workflow.add_node("biographer", agents.biographer_node)
     workflow.add_node("encoder", agents.encoder_node)
     workflow.add_node("persistence", agents.persistence_node)
 
-    workflow.add_edge("architect", "detective")
-    workflow.add_edge("detective", "analyst")
-    workflow.add_edge("analyst", "reporter")
+    # Define edges - NOTE: Updated to use investigator
+    workflow.add_edge("architect", "investigator")  # Changed from "detective"
+    workflow.add_edge("investigator", "reporter")    # Changed from "analyst"
     workflow.add_edge("reporter", "biographer")
     workflow.add_edge("biographer", "encoder")
     workflow.add_edge("encoder", "persistence")
     workflow.add_edge("persistence", END)
+    
     workflow.set_entry_point("architect")
     return workflow.compile()

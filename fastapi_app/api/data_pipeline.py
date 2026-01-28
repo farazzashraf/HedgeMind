@@ -87,6 +87,7 @@ def count_tokens(text: str, embedder_type: str = None, is_ollama_embedder: bool 
         else:  # OpenAI or default
             # Use OpenAI embedding model encoding
             encoding = tiktoken.encoding_for_model("text-embedding-3-small")
+            
 
         return len(encoding.encode(text))
     except Exception as e:
