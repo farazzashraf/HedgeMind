@@ -1,9 +1,10 @@
 import logging
-import asyncio
 from typing import List, Optional, Dict, Any
-from fastapi import APIRouter
 from pydantic import BaseModel
+import asyncio
+from datetime import datetime
 
+from fastapi import APIRouter, HTTPException, BackgroundTasks
 from matching.custom_sql_agent import CustomSQLAgent
 from matching.models import CandidateMatch
 from matching.vector_search import VectorSearch, search
@@ -11,6 +12,7 @@ from matching.synthesis_agent import SynthesisAgent
 from matching.reasoning_agent import ReasoningAgent
 from matching.categorizer import categorize_candidates
 from email_service import email_service
+from database.supabase_client import SupabaseClient
 
 logger = logging.getLogger(__name__)
 
@@ -52,340 +54,102 @@ class ProjectMatchRequest(BaseModel):
     title: Optional[str] = None
     min_score: int = 60
 
-@router.post("/match")
-async def match_candidates(request: ProjectMatchRequest):
-    steps = []
-    steps.append({"step": "init", "status": "running", "message": "Starting pipeline..."})
-    
-    # --- STAGE 1: SQL ---
-    agent = get_sql_agent()
-    steps.append({"step": "sql", "status": "running", "message": "SQL Agent exploring database..."})
-    
-    agent_result = agent.find_best_candidates(request.description)
-    sql_candidates = agent_result.candidates
-    extracted_criteria = agent_result.extracted_criteria
-    
-    steps.append({"step": "sql", "status": "complete", "message": f"Found {len(sql_candidates)} candidates via SQL"})
-
-    requirements = {
-        "tech_stack": extracted_criteria.get("tech_stack", []),
-        "domains": extracted_criteria.get("domains", []),
-        "complexity": extracted_criteria.get("seniority", "Unknown"),
-    }
-
-    if not sql_candidates:
-        return {"requirements": requirements, "matches": [], "pipeline_logs": steps}
-
-    # --- STAGE 2: VECTOR ---
-    steps.append({"step": "vector", "status": "running", "message": "Vector Agent analyzing semantics..."})
-    vector = get_vector_search()
-    pipeline_candidates = []
-
-    if vector:
-        try:
-            candidate_ids = [c.candidate_id for c in sql_candidates]
-            v_query = agent_result.vector_query or request.description
-
-            # Use unified async search API in 'controlled' mode (LLM-driven)
-            vector_matches = await search(
-                project_description=v_query,
-                candidate_ids=candidate_ids,
-                top_k=7,
-                mode='controlled',
-                max_iters=3,
-                min_confidence=0.75
-            )
-
-            # Hydrate matches back into CandidateMatch objects
-            sql_lookup = {c.candidate_id: c for c in sql_candidates}
-            for vm in vector_matches:
-                if vm.candidate_id in sql_lookup:
-                    orig = sql_lookup[vm.candidate_id]
-                    orig.vector_score = vm.vector_score
-                    orig.combined_score = vm.vector_score
-                    orig.best_match_text = vm.best_match_text
-                    orig.vector_highlights = vm.highlights
-                    pipeline_candidates.append(orig)
-
-            steps.append({"step": "vector", "status": "complete", "message": f"Ranked {len(pipeline_candidates)} candidates"})
-        except Exception as e:
-            logger.error(f"Vector search failed: {e}")
-            pipeline_candidates = sql_candidates[:7]
-            steps.append({"step": "vector", "status": "error", "message": "Vector search failed, using SQL pool"})
-    else:
-        pipeline_candidates = sql_candidates[:7]
-
-    # --- STAGE 3: CATEGORIZATION ---
-    steps.append({"step": "categorization", "status": "running", "message": "Categorizer tagging and scoring candidates..."})
-    try:
-        pipeline_candidates = categorize_candidates(pipeline_candidates, requirements)
-        steps.append({"step": "categorization", "status": "complete", "message": "Candidates categorized"})
-    except Exception as e:
-        logger.error(f"Categorization failed: {e}")
-        steps.append({"step": "categorization", "status": "error", "message": "Categorization failed"})
-
-    # --- STAGE 4: REASONING ---
-    steps.append({"step": "reasoning", "status": "running", "message": "Reasoning Agent (Board) debating..."})
-    reasoning = get_reasoning_agent()
-
-    # Use ReasoningAgent to evaluate candidates and select top-K
-    final_matches = []
-    if pipeline_candidates:
-        # ReasoningAgent.select_top_k will evaluate and return top-5
-        selected = await reasoning.select_top_k(pipeline_candidates, request.description, k=5, concurrency=2)
-
-        # --- STAGE 5: SYNTHESIS (generate final briefs only for top candidates) ---
-        steps.append({"step": "synthesis", "status": "running", "message": "Synthesis Agent generating final reports for top candidates..."})
-        synthesis = get_synthesis_agent()
-        if selected:
-            chunk_size = 3
-            for i in range(0, len(selected), chunk_size):
-                chunk = selected[i:i + chunk_size]
-                await synthesis.synthesize_batch(chunk, request.description)
-        steps.append({"step": "synthesis", "status": "complete", "message": "Final reports generated"})
-
-        for evaluated in selected:
-            if not evaluated: continue
-            match_data = {
-                "candidate_id": evaluated.candidate_id,
-                "match_score": int(evaluated.combined_score),
-                "vetted_score": evaluated.vetted_score,
-                "hourly_rate": evaluated.estimated_hourly_rate,
-                "tech_stack": evaluated.tech_stack,
-                "domains": evaluated.domains,
-                "brief": evaluated.brief.model_dump() if evaluated.brief else None,
-                "reasoning_debate": evaluated.reasoning_debate,
-                "selection_rationale": evaluated.brief.selection_rationale if (evaluated.brief and evaluated.brief.selection_rationale) else (evaluated.best_match_text or "No rationale")
-            }
-            final_matches.append(match_data)
-    else:
-        final_matches = []
-
-    steps.append({"step": "reasoning", "status": "complete", "message": "Pipeline finished"})
-
-    return {
-        "requirements": requirements,
-        "matches": final_matches,
-        "pipeline_logs": steps
-    }
-
-@router.post("/jobs/{job_id}/extract-requirements")
-async def extract_job_requirements_endpoint(job_id: str):
+async def process_job_auto_match(job_id: str):
     """
-    Background task to extract requirements from a job posting 
-    and update the job record with structured data.
+    Background Task: Runs the full AI matching pipeline for a job
+    and stores results in the database.
     """
-    from database.supabase_client import SupabaseClient
-    
-    # Initialize connection
-    agent = get_sql_agent()
-    db = SupabaseClient()
-    
-    # 1. Fetch Job Details
-    try:
-        # 🚨 FIX: Changed db.supabase -> db.client
-        job_data = db.client.from_("jobs").select("title, description").eq("id", job_id).single().execute()
-        
-        if not job_data.data:
-            return {"status": "error", "message": "Job not found"}
-            
-        job = job_data.data
-        
-        # 2. Run Extraction via LLM
-        logger.info(f"🧠 Extracting requirements for job {job_id}...")
-        extracted = agent.extract_requirements(job["description"], job["title"])
-        
-        # 3. Update Job Record
-        update_data = {
-            "required_skills": extracted["required_skills"],
-            "required_domains": extracted["required_domains"],
-            "seniority_level": extracted["seniority_level"],
-            "ai_extraction_status": "completed",
-            "extracted_at": "now()"
-        }
-        
-        # 🚨 FIX: Changed db.supabase -> db.client
-        db.client.from_("jobs").update(update_data).eq("id", job_id).execute()
-        logger.info(f"✅ Job {job_id} updated with requirements")
-        
-        return {"status": "success", "extracted": extracted}
-        
-    except Exception as e:
-        logger.error(f"❌ Job extraction failed: {e}")
-        # Mark as failed
-        try:
-            # 🚨 FIX: Changed db.supabase -> db.client
-            db.client.from_("jobs").update({"ai_extraction_status": "failed"}).eq("id", job_id).execute()
-        except: 
-            pass    
-        return {"status": "error", "message": str(e)}
-
-@router.post("/approve-match/{match_id}")
-async def approve_match_endpoint(match_id: str):
-    """
-    Admin approval endpoint to release a match to a developer.
-     match_id should be the UUID from job_candidates table.
-    """
-    from database.supabase_client import SupabaseClient
+    logger.info(f"🤖 STARTED: Auto-match pipeline for Job {job_id}")
     db = SupabaseClient()
     
     try:
-        # 1. Fetch match details with job and candidate info
-        # We need candidate email and job title for the notification
-        match_query = db.client.from_("job_candidates").select(
-            "*, jobs(title), profiles_candidate(email, first_name)"
-        ).eq("id", match_id).single().execute()
-        
-        if not match_query.data:
-            return {"status": "error", "message": "Match not found"}
-        
-        match_data = match_query.data
-        candidate_id = match_data["candidate_id"]
-        candidate_email = match_data["profiles_candidate"]["email"]
-        job_title = match_data["jobs"]["title"]
-        match_score = match_data["ai_match_score"]
-        
-        # 2. Update match status to 'pending' (making it visible to developer)
-        db.client.from_("job_candidates").update({
-            "developer_status": "pending",
-            "updated_at": "now()"
-        }).eq("id", match_id).execute()
-        
-        # 3. Create Notification in Supabase
-        notification_data = {
-            "user_id": candidate_id,
-            "type": "ai_match",
-            "title": "New AI Match Found!",
-            "message": f"You've been matched with a new project: {job_title}. Match Score: {match_score}%",
-            "metadata": {
-                "job_id": match_data["job_id"],
-                "match_id": match_id,
-                "score": match_score
-            }
-        }
-        db.client.from_("notifications").insert(notification_data).execute()
-        
-        # 4. Send Email to Candidate
-        if candidate_email:
-            email_service.send_candidate_match_notification(
-                candidate_email=candidate_email,
-                job_title=job_title,
-                match_score=match_score
-            )
-            
-        logger.info(f"✅ Match {match_id} approved. Candidate {candidate_id} notified.")
-        return {"status": "success", "message": "Match approved and candidate notified."}
-        
-    except Exception as e:
-        logger.error(f"❌ Failed to approve match {match_id}: {e}")
-        return {"status": "error", "message": str(e)}
-
-
-@router.post("/reject-match/{match_id}")
-async def reject_match_endpoint(match_id: str):
-    """
-    Admin endpoint to reject an AI-generated match.
-    Action: Hard deletes the row from 'job_candidates'.
-    """
-    from database.supabase_client import SupabaseClient
-    db = SupabaseClient()
-
-    try:
-        # CHANGE: Use .delete() instead of .update() to remove it from the table entirely
-        response = db.client.from_("job_candidates").delete().eq("id", match_id).execute()
-
-        # Optional: Check if a row was actually deleted
-        if not response.data:
-            logger.warning(f"⚠️ Match {match_id} not found or already deleted.")
-
-        logger.info(f"🗑️ Match {match_id} permanently deleted by admin.")
-        return {"status": "success", "message": "Match deleted."}
-
-    except Exception as e:
-        logger.error(f"❌ Failed to reject match {match_id}: {e}")
-        return {"status": "error", "message": str(e)}
-
-@router.post("/jobs/{job_id}/auto-match")
-async def trigger_auto_match_endpoint(job_id: str):
-    """
-    Triggers the AI Auto-Matching pipeline for a specific job.
-    Called after project posting.
-    """
-    from database.supabase_client import SupabaseClient
-    from datetime import datetime
-    
-    db = SupabaseClient()
-    
-    # 1. Fetch Job Details
-    try:
+        # 1. Fetch Job Details
         job_res = db.client.from_("jobs").select("title, description, required_skills, required_domains").eq("id", job_id).single().execute()
         if not job_res.data:
-            return {"status": "error", "message": "Job not found"}
+            logger.error(f"❌ Job {job_id} not found for auto-match")
+            return
         
         job = job_res.data
         job_description = job["description"]
         job_title = job["title"]
+
+        # 2. Pipeline Execution
         
-        # 2. Run Matching Logic (Same as /match endpoint but background)
-        # We'll re-use the logic but save it to DB
-        
-        # --- PHASE A: Find Candidates ---
+        # [A] SQL Stage
         agent = get_sql_agent()
         agent_result = agent.find_best_candidates(job_description)
         sql_candidates = agent_result.candidates
         
         if not sql_candidates:
-            return {"status": "success", "message": "No suitable candidates found for auto-match."}
+            logger.info(f"ℹ️ No SQL candidates found for job {job_id}")
+            return
 
-        # --- PHASE B: Vector Search ---
+        # [B] Vector Stage
         vector = get_vector_search()
         pipeline_candidates = []
         if vector:
             candidate_ids = [c.candidate_id for c in sql_candidates]
+            # Use query from SQL agent or fallback to description
             v_query = agent_result.vector_query or job_description
-            vector_matches = await search(
-                project_description=v_query,
-                candidate_ids=candidate_ids,
-                top_k=7,
-                mode='controlled'
-            )
-            sql_lookup = {c.candidate_id: c for c in sql_candidates}
-            for vm in vector_matches:
-                if vm.candidate_id in sql_lookup:
-                    orig = sql_lookup[vm.candidate_id]
-                    orig.combined_score = vm.vector_score
-                    pipeline_candidates.append(orig)
+            
+            try:
+                vector_matches = await search(
+                    project_description=v_query,
+                    candidate_ids=candidate_ids,
+                    top_k=7,
+                    mode='controlled'
+                )
+                
+                # Merge scores
+                sql_lookup = {c.candidate_id: c for c in sql_candidates}
+                for vm in vector_matches:
+                    if vm.candidate_id in sql_lookup:
+                        orig = sql_lookup[vm.candidate_id]
+                        orig.combined_score = vm.vector_score
+                        # Store highlight text for reasoning agent
+                        orig.best_match_text = vm.best_match_text 
+                        pipeline_candidates.append(orig)
+            except Exception as e:
+                logger.error(f"Vector search warning: {e}")
+                pipeline_candidates = sql_candidates[:7]
         else:
             pipeline_candidates = sql_candidates[:7]
 
-        # --- PHASE C: Reasoning & Selection ---
+        # [C] Reasoning & Selection Stage
         reasoning = get_reasoning_agent()
+        # Returns top 5 fully evaluated candidates
         selected = await reasoning.select_top_k(pipeline_candidates, job_description, k=5)
         
-        # --- PHASE D: Synthesis (Optional for auto-match, but good for summary) ---
+        # [D] Synthesis (Optional summary generation)
         synthesis = get_synthesis_agent()
         if selected:
             await synthesis.synthesize_batch(selected, job_description)
 
-        # 3. Store Matches in 'pending_approval' state
+        # 3. Persistence
         final_insertion_data = []
         for match in selected:
+            # Determine reasoning text
+            reason = "AI Match"
+            if match.brief and match.brief.selection_rationale:
+                reason = match.brief.selection_rationale
+            elif match.best_match_text:
+                reason = match.best_match_text[:500]
+
             final_insertion_data.append({
                 "job_id": job_id,
                 "candidate_id": match.candidate_id,
                 "source": "ai_match",
                 "ai_match_score": int(match.combined_score),
-                "match_reasoning": match.brief.selection_rationale if (match.brief and match.brief.selection_rationale) else (match.best_match_text or "AI Match"),
-                "developer_status": "pending_approval",
+                "match_reasoning": reason,
+                "developer_status": "pending_approval", # Wait for admin/client review
                 "ai_matched_at": datetime.utcnow().isoformat()
             })
             
         if final_insertion_data:
-            # Insert and capture inserted rows (to get match IDs)
             insert_res = db.client.from_("job_candidates").insert(final_insertion_data).execute()
             inserted_rows = insert_res.data or []
 
-            # 4. Notify Admin (include match IDs so email links can point to admin page)
+            # 4. Notification
             email_service.send_admin_match_notification(
                 job_title=job_title,
                 candidate_count=len(inserted_rows),
@@ -396,40 +160,605 @@ async def trigger_auto_match_endpoint(job_id: str):
                 } for r in inserted_rows]
             )
             
-            logger.info(f"🚀 Auto-match complete for job {job_id}. {len(final_insertion_data)} matches pending approval.")
-            return {"status": "success", "matches_found": len(final_insertion_data)}
-        
-        return {"status": "success", "message": "No confident AI matches found."}
+            logger.info(f"✅ COMPLETED: Auto-match for Job {job_id} - Found {len(final_insertion_data)} matches")
+        else:
+            logger.info(f"ℹ️ Auto-match finished with 0 final selections for Job {job_id}")
 
     except Exception as e:
-        logger.error(f"❌ Auto-matching failed for job {job_id}: {e}")
-        return {"status": "error", "message": str(e)}
+        logger.error(f"❌ CRITICAL: Auto-match logic failed for {job_id}: {e}", exc_info=True)
 
+# --- API ENDPOINTS ---
+
+@router.get("/matches/pending")
+async def get_pending_matches():
+    """
+    Fetch all matches pending approval.
+    Uses Backend Service Key to bypass RLS.
+    """
+    db = SupabaseClient()
+    try:
+        # Deep fetch: Job -> Client, Candidate
+        response = db.client.from_("job_candidates").select(
+            "id, job_id, candidate_id, ai_match_score, match_reasoning, ai_matched_at, "
+            "jobs (id, title, status, profiles_clients (company_name, first_name, last_name, email)), "
+            "profiles_candidate (first_name, last_name, email, location, designation, github_profile, vetted_score)"
+        )\
+        .eq("developer_status", "pending_approval")\
+        .eq("jobs.status", "open")\
+        .eq("jobs.is_deleted", False)\
+        .order("ai_matched_at", desc=True)\
+        .execute()
+        
+        return response.data
+    except Exception as e:
+        logger.error(f"Error fetching pending matches: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/jobs/{job_id}/auto-match")
+async def trigger_auto_match_endpoint(job_id: str, background_tasks: BackgroundTasks):
+    """
+    Trigger the AI Auto-Matching pipeline for a specific job.
+    Returns immediately; pipeline runs in background.
+    """
+    # Fire and forget
+    background_tasks.add_task(process_job_auto_match, job_id)
+    return {"status": "triggered", "message": "AI matching started in background"}
+
+@router.post("/jobs/{job_id}/extract-requirements")
+async def extract_job_requirements_endpoint(job_id: str, background_tasks: BackgroundTasks):
+    """
+    Background task to extract requirements using LLM.
+    """
+    async def _extract_task(jid):
+        db = SupabaseClient()
+        agent = get_sql_agent()
+        try:
+            job_data = db.client.from_("jobs").select("title, description").eq("id", jid).single().execute()
+            if job_data.data:
+                job = job_data.data
+                extracted = agent.extract_requirements(job["description"], job["title"])
+                
+                db.client.from_("jobs").update({
+                    "required_skills": extracted.get("required_skills", []),
+                    "required_domains": extracted.get("required_domains", []),
+                    "seniority_level": extracted.get("seniority_level", "Mid-Level"),
+                    "ai_extraction_status": "completed",
+                    "extracted_at": "now()"
+                }).eq("id", jid).execute()
+                logger.info(f"✅ Requirements extracted for Job {jid}")
+        except Exception as e:
+            logger.error(f"Extraction failed: {e}")
+
+    background_tasks.add_task(_extract_task, job_id)
+    return {"status": "triggered"}
+
+@router.post("/approve-match/{match_id}")
+async def approve_match_endpoint(match_id: str):
+    """Admin approves a match -> Candidate gets notified + admin_approved=True."""
+    db = SupabaseClient()
+    try:
+        match_query = db.client.from_("job_candidates").select("*, jobs(title), profiles_candidate(email, first_name)").eq("id", match_id).single().execute()
+        if not match_query.data: raise HTTPException(status_code=404, detail="Match not found")
+        m_data = match_query.data
+        
+        # Update Status AND admin_approved
+        db.client.from_("job_candidates").update({
+            "developer_status": "pending",
+            "admin_approved": True,  # <--- UPDATED HERE
+            "updated_at": "now()"
+        }).eq("id", match_id).execute()
+        
+        email_service.send_candidate_match_notification(
+            candidate_email=m_data["profiles_candidate"]["email"],
+            job_title=m_data["jobs"]["title"],
+            match_score=m_data["ai_match_score"]
+        )
+        return {"status": "success"}
+    except Exception as e:
+        logger.error(f"Approval failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/accept-match/{match_id}")
+async def accept_match_endpoint(match_id: str):
+    """Developer accepts an AI match. Update developer_status and notify client via email."""
+    db = SupabaseClient()
+    try:
+        # Fetch match with job and client info
+        match_query = db.client.from_("job_candidates").select(
+            "*, jobs(title, client_id, profiles_clients(email, first_name, last_name)), profiles_candidate(email, first_name, last_name)"
+        ).eq("id", match_id).single().execute()
+
+        if not match_query.data:
+            raise HTTPException(status_code=404, detail="Match not found")
+
+        m_data = match_query.data
+
+        # Update developer_status to 'interested' and set responded timestamp
+        try:
+            db.client.from_("job_candidates").update({
+                "developer_status": "interested",
+                "developer_responded_at": "now()",
+                "updated_at": "now()"
+            }).eq("id", match_id).execute()
+        except Exception as e:
+            logger.error(f"Failed to update job_candidates for accept {match_id}: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+
+        # Notify client via email (if client email present)
+        client_email = None
+        client_name = None
+        try:
+            job_info = m_data.get("jobs") or {}
+            pc = job_info.get("profiles_clients")
+            # profiles_clients may be a dict or a list depending on supabase shape
+            if isinstance(pc, list) and len(pc) > 0:
+                pc = pc[0]
+            if pc:
+                client_email = pc.get("email")
+                client_name = pc.get("first_name")
+        except Exception:
+            client_email = None
+
+        candidate_name = None
+        try:
+            cand = m_data.get("profiles_candidate")
+            if cand:
+                candidate_name = cand.get("first_name") or cand.get("email")
+        except Exception:
+            candidate_name = None
+
+        job_title = (m_data.get("jobs") or {}).get("title") if m_data.get("jobs") else m_data.get("job_id")
+
+        if client_email:
+            subject = f"Developer interested: {candidate_name or 'A developer'} — {job_title}"
+            plain = f"Hello {client_name or ''},\n\nA developer has expressed interest in your project '{job_title}'.\n\nCandidate: {candidate_name or m_data.get('candidate_id')}\nMatch Score: {m_data.get('ai_match_score')}%\n\nPlease review the candidate in your dashboard.\n\n-- Vetrics"
+            html = f"<p>Hello {client_name or ''},</p><p>A developer has expressed interest in your project '<strong>{job_title}</strong>'.</p><p><strong>Candidate:</strong> {candidate_name or m_data.get('candidate_id')}<br/><strong>Match Score:</strong> {m_data.get('ai_match_score')}%</p><p>Please review the candidate in your <a href=\"{email_service.frontend_url}/dashboard/client\">dashboard</a>.</p><p>— Vetrics</p>"
+            try:
+                # Use the email_service singleton
+                email_service._send_email(client_email, subject, plain, html)
+            except Exception as e:
+                logger.error(f"Failed to send client notification email for match {match_id}: {e}")
+
+        return {"status": "success"}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Accept match failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/reject-match/{match_id}")
+async def reject_match_endpoint(match_id: str):
+    db = SupabaseClient()
+    try:
+        db.client.from_("job_candidates").delete().eq("id", match_id).execute()
+        return {"status": "success"}
+    except Exception as e:
+        logger.error(f"Rejection failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 @matching_router.post("/jobs")
-async def match_jobs_endpoint(payload: Dict[str, Any]):
+async def match_jobs_batch_endpoint(payload: Dict[str, Any], background_tasks: BackgroundTasks):
     """
-    Receives `{ candidate_id, jobs: [{id, title, description, ...}, ...] }` from frontend.
-    For each job, schedule the background auto-matching pipeline via
-    the existing `trigger_auto_match_endpoint` function.
-    Returns immediately with list of scheduled job ids.
+    Frontend calls this to batch match multiple jobs (e.g., on dashboard load).
     """
+    jobs = payload.get("jobs", [])
+    scheduled = []
+    for job in jobs:
+        jid = job.get("id") or job.get("job_id")
+        if jid:
+            background_tasks.add_task(process_job_auto_match, jid)
+            scheduled.append(jid)
+            
+    return {"scheduled": scheduled, "status": "triggered"}
+
+@matching_router.get("/candidate/{candidate_id}")
+async def get_candidate_matches(candidate_id: str):
+    """
+    Fetch auto-matches for a specific candidate.
+    Bypasses RLS to ensure data is returned even if frontend policies are strict.
+    """
+    db = SupabaseClient()
     try:
-        jobs = payload.get("jobs", []) or []
-        scheduled = []
-
-        for job in jobs:
-            job_id = job.get("id") or job.get("job_id")
-            if not job_id:
-                continue
-            # Fire-and-forget: schedule the auto-match coroutine
-            try:
-                asyncio.create_task(trigger_auto_match_endpoint(job_id))
-                scheduled.append(job_id)
-            except Exception as e:
-                logger.error(f"Failed to schedule auto-match for {job_id}: {e}")
-
-        return {"scheduled": scheduled, "status": "triggered"}
+        # Join job_candidates with jobs table to get details
+        # Filters: 
+        # 1. Match score >= 70
+        # 2. Job is OPEN and NOT DELETED
+        # 3. Optional: Check if admin_approved is True (if you want admin oversight before showing devs)
+        response = db.client.from_("job_candidates").select(
+            "ai_match_score, match_reasoning, jobs!inner(*)"
+        )\
+        .eq("candidate_id", candidate_id)\
+        .gte("ai_match_score", 70)\
+        .eq("jobs.status", "open")\
+        .eq("jobs.is_deleted", False)\
+        .order("ai_match_score", desc=True)\
+        .execute()
+        
+        return response.data
     except Exception as e:
-        logger.error(f"Error in /api/matching/jobs: {e}")
-        return {"scheduled": [], "status": "error", "message": str(e)}
+        logger.error(f"Error fetching candidate matches: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+# @router.post("/match")
+# async def match_candidates(request: ProjectMatchRequest):
+#     steps = []
+#     steps.append({"step": "init", "status": "running", "message": "Starting pipeline..."})
+    
+#     # --- STAGE 1: SQL ---
+#     agent = get_sql_agent()
+#     steps.append({"step": "sql", "status": "running", "message": "SQL Agent exploring database..."})
+    
+#     agent_result = agent.find_best_candidates(request.description)
+#     sql_candidates = agent_result.candidates
+#     extracted_criteria = agent_result.extracted_criteria
+    
+#     steps.append({"step": "sql", "status": "complete", "message": f"Found {len(sql_candidates)} candidates via SQL"})
+
+#     requirements = {
+#         "tech_stack": extracted_criteria.get("tech_stack", []),
+#         "domains": extracted_criteria.get("domains", []),
+#         "complexity": extracted_criteria.get("seniority", "Unknown"),
+#     }
+
+#     if not sql_candidates:
+#         return {"requirements": requirements, "matches": [], "pipeline_logs": steps}
+
+#     # --- STAGE 2: VECTOR ---
+#     steps.append({"step": "vector", "status": "running", "message": "Vector Agent analyzing semantics..."})
+#     vector = get_vector_search()
+#     pipeline_candidates = []
+
+#     if vector:
+#         try:
+#             candidate_ids = [c.candidate_id for c in sql_candidates]
+#             v_query = agent_result.vector_query or request.description
+
+#             # Use unified async search API in 'controlled' mode (LLM-driven)
+#             vector_matches = await search(
+#                 project_description=v_query,
+#                 candidate_ids=candidate_ids,
+#                 top_k=7,
+#                 mode='controlled',
+#                 max_iters=3,
+#                 min_confidence=0.75
+#             )
+
+#             # Hydrate matches back into CandidateMatch objects
+#             sql_lookup = {c.candidate_id: c for c in sql_candidates}
+#             for vm in vector_matches:
+#                 if vm.candidate_id in sql_lookup:
+#                     orig = sql_lookup[vm.candidate_id]
+#                     orig.vector_score = vm.vector_score
+#                     orig.combined_score = vm.vector_score
+#                     orig.best_match_text = vm.best_match_text
+#                     orig.vector_highlights = vm.highlights
+#                     pipeline_candidates.append(orig)
+
+#             steps.append({"step": "vector", "status": "complete", "message": f"Ranked {len(pipeline_candidates)} candidates"})
+#         except Exception as e:
+#             logger.error(f"Vector search failed: {e}")
+#             pipeline_candidates = sql_candidates[:7]
+#             steps.append({"step": "vector", "status": "error", "message": "Vector search failed, using SQL pool"})
+#     else:
+#         pipeline_candidates = sql_candidates[:7]
+
+#     # --- STAGE 3: CATEGORIZATION ---
+#     steps.append({"step": "categorization", "status": "running", "message": "Categorizer tagging and scoring candidates..."})
+#     try:
+#         pipeline_candidates = categorize_candidates(pipeline_candidates, requirements)
+#         steps.append({"step": "categorization", "status": "complete", "message": "Candidates categorized"})
+#     except Exception as e:
+#         logger.error(f"Categorization failed: {e}")
+#         steps.append({"step": "categorization", "status": "error", "message": "Categorization failed"})
+
+#     # --- STAGE 4: REASONING ---
+#     steps.append({"step": "reasoning", "status": "running", "message": "Reasoning Agent (Board) debating..."})
+#     reasoning = get_reasoning_agent()
+
+#     # Use ReasoningAgent to evaluate candidates and select top-K
+#     final_matches = []
+#     if pipeline_candidates:
+#         # ReasoningAgent.select_top_k will evaluate and return top-5
+#         selected = await reasoning.select_top_k(pipeline_candidates, request.description, k=5, concurrency=2)
+
+#         # --- STAGE 5: SYNTHESIS (generate final briefs only for top candidates) ---
+#         steps.append({"step": "synthesis", "status": "running", "message": "Synthesis Agent generating final reports for top candidates..."})
+#         synthesis = get_synthesis_agent()
+#         if selected:
+#             chunk_size = 3
+#             for i in range(0, len(selected), chunk_size):
+#                 chunk = selected[i:i + chunk_size]
+#                 await synthesis.synthesize_batch(chunk, request.description)
+#         steps.append({"step": "synthesis", "status": "complete", "message": "Final reports generated"})
+
+#         for evaluated in selected:
+#             if not evaluated: continue
+#             match_data = {
+#                 "candidate_id": evaluated.candidate_id,
+#                 "match_score": int(evaluated.combined_score),
+#                 "vetted_score": evaluated.vetted_score,
+#                 "hourly_rate": evaluated.estimated_hourly_rate,
+#                 "tech_stack": evaluated.tech_stack,
+#                 "domains": evaluated.domains,
+#                 "brief": evaluated.brief.model_dump() if evaluated.brief else None,
+#                 "reasoning_debate": evaluated.reasoning_debate,
+#                 "selection_rationale": evaluated.brief.selection_rationale if (evaluated.brief and evaluated.brief.selection_rationale) else (evaluated.best_match_text or "No rationale")
+#             }
+#             final_matches.append(match_data)
+#     else:
+#         final_matches = []
+
+#     steps.append({"step": "reasoning", "status": "complete", "message": "Pipeline finished"})
+
+#     return {
+#         "requirements": requirements,
+#         "matches": final_matches,
+#         "pipeline_logs": steps
+#     }
+
+# @router.post("/jobs/{job_id}/extract-requirements")
+# async def extract_job_requirements_endpoint(job_id: str):
+#     """
+#     Background task to extract requirements from a job posting 
+#     and update the job record with structured data.
+#     """
+#     from database.supabase_client import SupabaseClient
+    
+#     # Initialize connection
+#     agent = get_sql_agent()
+#     db = SupabaseClient()
+    
+#     # 1. Fetch Job Details
+#     try:
+#         # 🚨 FIX: Changed db.supabase -> db.client
+#         job_data = db.client.from_("jobs").select("title, description").eq("id", job_id).single().execute()
+        
+#         if not job_data.data:
+#             return {"status": "error", "message": "Job not found"}
+            
+#         job = job_data.data
+        
+#         # 2. Run Extraction via LLM
+#         logger.info(f"🧠 Extracting requirements for job {job_id}...")
+#         extracted = agent.extract_requirements(job["description"], job["title"])
+        
+#         # 3. Update Job Record
+#         update_data = {
+#             "required_skills": extracted["required_skills"],
+#             "required_domains": extracted["required_domains"],
+#             "seniority_level": extracted["seniority_level"],
+#             "ai_extraction_status": "completed",
+#             "extracted_at": "now()"
+#         }
+        
+#         # 🚨 FIX: Changed db.supabase -> db.client
+#         db.client.from_("jobs").update(update_data).eq("id", job_id).execute()
+#         logger.info(f"✅ Job {job_id} updated with requirements")
+        
+#         return {"status": "success", "extracted": extracted}
+        
+#     except Exception as e:
+#         logger.error(f"❌ Job extraction failed: {e}")
+#         # Mark as failed
+#         try:
+#             # 🚨 FIX: Changed db.supabase -> db.client
+#             db.client.from_("jobs").update({"ai_extraction_status": "failed"}).eq("id", job_id).execute()
+#         except: 
+#             pass    
+#         return {"status": "error", "message": str(e)}
+
+# @router.post("/approve-match/{match_id}")
+# async def approve_match_endpoint(match_id: str):
+#     """
+#     Admin approval endpoint to release a match to a developer.
+#      match_id should be the UUID from job_candidates table.
+#     """
+#     from database.supabase_client import SupabaseClient
+#     db = SupabaseClient()
+    
+#     try:
+#         # 1. Fetch match details with job and candidate info
+#         # We need candidate email and job title for the notification
+#         match_query = db.client.from_("job_candidates").select(
+#             "*, jobs(title), profiles_candidate(email, first_name)"
+#         ).eq("id", match_id).single().execute()
+        
+#         if not match_query.data:
+#             return {"status": "error", "message": "Match not found"}
+        
+#         match_data = match_query.data
+#         candidate_id = match_data["candidate_id"]
+#         candidate_email = match_data["profiles_candidate"]["email"]
+#         job_title = match_data["jobs"]["title"]
+#         match_score = match_data["ai_match_score"]
+        
+#         # 2. Update match status to 'pending' (making it visible to developer)
+#         db.client.from_("job_candidates").update({
+#             "developer_status": "pending",
+#             "updated_at": "now()"
+#         }).eq("id", match_id).execute()
+        
+#         # 3. Create Notification in Supabase
+#         notification_data = {
+#             "user_id": candidate_id,
+#             "type": "ai_match",
+#             "title": "New AI Match Found!",
+#             "message": f"You've been matched with a new project: {job_title}. Match Score: {match_score}%",
+#             "metadata": {
+#                 "job_id": match_data["job_id"],
+#                 "match_id": match_id,
+#                 "score": match_score
+#             }
+#         }
+#         db.client.from_("notifications").insert(notification_data).execute()
+        
+#         # 4. Send Email to Candidate
+#         if candidate_email:
+#             email_service.send_candidate_match_notification(
+#                 candidate_email=candidate_email,
+#                 job_title=job_title,
+#                 match_score=match_score
+#             )
+            
+#         logger.info(f"✅ Match {match_id} approved. Candidate {candidate_id} notified.")
+#         return {"status": "success", "message": "Match approved and candidate notified."}
+        
+#     except Exception as e:
+#         logger.error(f"❌ Failed to approve match {match_id}: {e}")
+#         return {"status": "error", "message": str(e)}
+
+
+# @router.post("/reject-match/{match_id}")
+# async def reject_match_endpoint(match_id: str):
+#     """
+#     Admin endpoint to reject an AI-generated match.
+#     Action: Hard deletes the row from 'job_candidates'.
+#     """
+#     from database.supabase_client import SupabaseClient
+#     db = SupabaseClient()
+
+#     try:
+#         # CHANGE: Use .delete() instead of .update() to remove it from the table entirely
+#         response = db.client.from_("job_candidates").delete().eq("id", match_id).execute()
+
+#         # Optional: Check if a row was actually deleted
+#         if not response.data:
+#             logger.warning(f"⚠️ Match {match_id} not found or already deleted.")
+
+#         logger.info(f"🗑️ Match {match_id} permanently deleted by admin.")
+#         return {"status": "success", "message": "Match deleted."}
+
+#     except Exception as e:
+#         logger.error(f"❌ Failed to reject match {match_id}: {e}")
+#         return {"status": "error", "message": str(e)}
+
+# @router.post("/jobs/{job_id}/auto-match")
+# async def trigger_auto_match_endpoint(job_id: str):
+#     """
+#     Triggers the AI Auto-Matching pipeline for a specific job.
+#     Called after project posting.
+#     """
+#     from database.supabase_client import SupabaseClient
+#     from datetime import datetime
+    
+#     db = SupabaseClient()
+    
+#     # 1. Fetch Job Details
+#     try:
+#         job_res = db.client.from_("jobs").select("title, description, required_skills, required_domains").eq("id", job_id).single().execute()
+#         if not job_res.data:
+#             return {"status": "error", "message": "Job not found"}
+        
+#         job = job_res.data
+#         job_description = job["description"]
+#         job_title = job["title"]
+        
+#         # 2. Run Matching Logic (Same as /match endpoint but background)
+#         # We'll re-use the logic but save it to DB
+        
+#         # --- PHASE A: Find Candidates ---
+#         agent = get_sql_agent()
+#         agent_result = agent.find_best_candidates(job_description)
+#         sql_candidates = agent_result.candidates
+        
+#         if not sql_candidates:
+#             return {"status": "success", "message": "No suitable candidates found for auto-match."}
+
+#         # --- PHASE B: Vector Search ---
+#         vector = get_vector_search()
+#         pipeline_candidates = []
+#         if vector:
+#             candidate_ids = [c.candidate_id for c in sql_candidates]
+#             v_query = agent_result.vector_query or job_description
+#             vector_matches = await search(
+#                 project_description=v_query,
+#                 candidate_ids=candidate_ids,
+#                 top_k=7,
+#                 mode='controlled'
+#             )
+#             sql_lookup = {c.candidate_id: c for c in sql_candidates}
+#             for vm in vector_matches:
+#                 if vm.candidate_id in sql_lookup:
+#                     orig = sql_lookup[vm.candidate_id]
+#                     orig.combined_score = vm.vector_score
+#                     pipeline_candidates.append(orig)
+#         else:
+#             pipeline_candidates = sql_candidates[:7]
+
+#         # --- PHASE C: Reasoning & Selection ---
+#         reasoning = get_reasoning_agent()
+#         selected = await reasoning.select_top_k(pipeline_candidates, job_description, k=5)
+        
+#         # --- PHASE D: Synthesis (Optional for auto-match, but good for summary) ---
+#         synthesis = get_synthesis_agent()
+#         if selected:
+#             await synthesis.synthesize_batch(selected, job_description)
+
+#         # 3. Store Matches in 'pending_approval' state
+#         final_insertion_data = []
+#         for match in selected:
+#             final_insertion_data.append({
+#                 "job_id": job_id,
+#                 "candidate_id": match.candidate_id,
+#                 "source": "ai_match",
+#                 "ai_match_score": int(match.combined_score),
+#                 "match_reasoning": match.brief.selection_rationale if (match.brief and match.brief.selection_rationale) else (match.best_match_text or "AI Match"),
+#                 "developer_status": "pending_approval",
+#                 "ai_matched_at": datetime.utcnow().isoformat()
+#             })
+            
+#         if final_insertion_data:
+#             # Insert and capture inserted rows (to get match IDs)
+#             insert_res = db.client.from_("job_candidates").insert(final_insertion_data).execute()
+#             inserted_rows = insert_res.data or []
+
+#             # 4. Notify Admin (include match IDs so email links can point to admin page)
+#             email_service.send_admin_match_notification(
+#                 job_title=job_title,
+#                 candidate_count=len(inserted_rows),
+#                 matches=[{
+#                     "match_id": r.get("id"),
+#                     "candidate_id": r.get("candidate_id"),
+#                     "match_score": r.get("ai_match_score")
+#                 } for r in inserted_rows]
+#             )
+            
+#             logger.info(f"🚀 Auto-match complete for job {job_id}. {len(final_insertion_data)} matches pending approval.")
+#             return {"status": "success", "matches_found": len(final_insertion_data)}
+        
+#         return {"status": "success", "message": "No confident AI matches found."}
+
+#     except Exception as e:
+#         logger.error(f"❌ Auto-matching failed for job {job_id}: {e}")
+#         return {"status": "error", "message": str(e)}
+
+
+# @matching_router.post("/jobs")
+# async def match_jobs_endpoint(payload: Dict[str, Any]):
+#     """
+#     Receives `{ candidate_id, jobs: [{id, title, description, ...}, ...] }` from frontend.
+#     For each job, schedule the background auto-matching pipeline via
+#     the existing `trigger_auto_match_endpoint` function.
+#     Returns immediately with list of scheduled job ids.
+#     """
+#     try:
+#         jobs = payload.get("jobs", []) or []
+#         scheduled = []
+
+#         for job in jobs:
+#             job_id = job.get("id") or job.get("job_id")
+#             if not job_id:
+#                 continue
+#             # Fire-and-forget: schedule the auto-match coroutine
+#             try:
+#                 asyncio.create_task(trigger_auto_match_endpoint(job_id))
+#                 scheduled.append(job_id)
+#             except Exception as e:
+#                 logger.error(f"Failed to schedule auto-match for {job_id}: {e}")
+
+#         return {"scheduled": scheduled, "status": "triggered"}
+#     except Exception as e:
+#         logger.error(f"Error in /api/matching/jobs: {e}")
+#         return {"scheduled": [], "status": "error", "message": str(e)}

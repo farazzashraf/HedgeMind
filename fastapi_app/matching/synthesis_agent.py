@@ -33,30 +33,30 @@ class SynthesisAgent:
         #         "model": "llama-3.3-70b-versatile"
         #     })
 
-        # # 2. OPENROUTER
-        # if os.getenv("OPENROUTER_API_KEY"):
-        #     self.clients.append({
-        #         "name": "OpenRouter (GPT-OSS)",
-        #         "client": AsyncOpenAI(
-        #             api_key=os.getenv("OPENROUTER_API_KEY"), 
-        #             base_url="https://openrouter.ai/api/v1"
-        #         ),
-        #         "model": "openai/gpt-oss-120b"
-        #     })
+        # 2. OPENROUTER
+        if os.getenv("OPENROUTER_API_KEY"):
+            self.clients.append({
+                "name": "OpenRouter (GPT-OSS)",
+                "client": AsyncOpenAI(
+                    api_key=os.getenv("OPENROUTER_API_KEY"), 
+                    base_url="https://openrouter.ai/api/v1"
+                ),
+                "model": "openai/gpt-oss-120b"
+            })
             
         # 3. LOCAL OLLAMA - Consider using a model better at JSON
         # Alternative models that are better at structured output:
         # - "qwen2.5-coder:7b" (excellent for structured output)
         # - "mistral:7b" (good JSON compliance)
         # - "llama3.1:8b" (decent, current choice)
-        self.clients.append({
-            "name": "Local Ollama",
-            "client": AsyncOpenAI(
-                api_key="ollama",
-                base_url="http://localhost:11434/v1"
-            ),
-            "model": "deepseek-coder-v2"
-        })
+        # self.clients.append({
+        #     "name": "Local Ollama",
+        #     "client": AsyncOpenAI(
+        #         api_key="ollama",
+        #         base_url="http://localhost:11434/v1"
+        #     ),
+        #     "model": "deepseek-coder-v2"
+        # })
 
     def _clean_json(self, raw_content: str) -> str:
         """Robust cleaning function to handle LLM output quirks."""
