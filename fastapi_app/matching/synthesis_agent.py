@@ -41,7 +41,7 @@ class SynthesisAgent:
                     api_key=os.getenv("OPENROUTER_API_KEY"), 
                     base_url="https://openrouter.ai/api/v1"
                 ),
-                "model": "openai/gpt-oss-120b"
+                "model": "openai/gpt-oss-120b:free"
             })
             
         # 3. LOCAL OLLAMA - Consider using a model better at JSON

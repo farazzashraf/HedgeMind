@@ -1377,9 +1377,9 @@ class SemanticSearch:
                     "Embedder not available - install api.tools.embedder")
         return self._embedder
 
-    def _get_embedding(self, text: str) -> List[float]:
+    def _get_embedding(self, text: str, task_type: str = "SEMANTIC_SIMILARITY") -> List[float]:
         """Get embedding for text"""
-        result = self.embedder(text)
+        result = self.embedder(text, model_kwargs={"task_type": task_type})
         if hasattr(result, 'data'):
             return result.data[0].embedding if hasattr(result.data[0], 'embedding') else list(result.data)
         return result
@@ -1391,7 +1391,8 @@ class SemanticSearch:
         min_score: float = 0.7,
         min_vetted_score: int = None,
         tech_stack: List[str] = None,
-        domains: List[str] = None
+        domains: List[str] = None,
+        task_type: str = "SEMANTIC_SIMILARITY"
     ) -> List[Dict[str, Any]]:
         """
         Find candidates similar to a text query (job description, skill requirements, etc.)
@@ -1409,7 +1410,7 @@ class SemanticSearch:
         Returns:
             List of matching candidates with similarity scores
         """
-        query_embedding = self._get_embedding(query)
+        query_embedding = self._get_embedding(query, task_type=task_type)
 
         return self.vector_db.search_candidates_by_skills(
             query_embedding=query_embedding,
@@ -1427,7 +1428,8 @@ class SemanticSearch:
         min_score: float = 0.7,
         candidate_id: str = None,
         project_id: str = None,
-        file_type: str = None
+        file_type: str = None,
+        task_type: str = "RETRIEVAL_QUERY"
     ) -> List[Dict[str, Any]]:
         """
         Find similar code snippets across all repositories
@@ -1448,7 +1450,7 @@ class SemanticSearch:
         Returns:
             List of matching code snippets with scores
         """
-        query_embedding = self._get_embedding(query)
+        query_embedding = self._get_embedding(query, task_type=task_type)
 
         return self.vector_db.search_repo_documents(
             query_embedding=query_embedding,
@@ -1464,7 +1466,8 @@ class SemanticSearch:
         project_type: str,
         complexity: str = None,
         min_vetted_score: int = 60,
-        limit: int = 20
+        limit: int = 20,
+        task_type: str = "SEMANTIC_SIMILARITY"
     ) -> List[Dict[str, Any]]:
         """
         Find candidates who can deliver a specific type of project
@@ -1485,7 +1488,8 @@ class SemanticSearch:
         return self.find_similar_candidates(
             query=query,
             limit=limit,
-            min_vetted_score=min_vetted_score
+            min_vetted_score=min_vetted_score,
+            task_type=task_type
         )
 
 

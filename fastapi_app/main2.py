@@ -206,7 +206,7 @@ async def run_assessment(assessment_id: str, repo_urls: List[str], candidate_id:
                 db.prepare_database,
                 repo_url_or_path=repo_url,
                 repo_type="github",
-                embedder_type="ollama",
+                embedder_type="google",
                 candidate_id=candidate_id,
                 project_id=project_id,
                 store_to_qdrant=True, 

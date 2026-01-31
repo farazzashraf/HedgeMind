@@ -420,6 +420,67 @@ def parse_ipynb(file_path):
         return "\n\n".join(extracted)
     except:
         return ""
+    
+import json
+
+# def parse_ipynb(file_path):
+#     """Extract code, markdown, AND outputs from Jupyter notebooks."""
+#     try:
+#         with open(file_path, 'r', encoding='utf-8') as f:
+#             notebook = json.load(f)
+        
+#         extracted = []
+        
+#         for cell in notebook.get('cells', []):
+#             cell_type = cell.get('cell_type')
+            
+#             # --- 1. Extract Cell Source (Code or Markdown) ---
+#             source = cell.get('source', [])
+#             if isinstance(source, list):
+#                 source_text = "".join(source)
+#             else:
+#                 source_text = str(source)
+            
+#             if cell_type == 'markdown':
+#                 extracted.append(f"--- [MARKDOWN] ---\n{source_text}")
+            
+#             elif cell_type == 'code':
+#                 extracted.append(f"--- [CODE] ---\n{source_text}")
+                
+#                 # --- 2. Extract Cell Outputs ---
+#                 outputs = cell.get('outputs', [])
+#                 for output in outputs:
+#                     output_type = output.get('output_type')
+#                     output_text = ""
+                    
+#                     # Case A: text stream (e.g., print outputs)
+#                     if output_type == 'stream':
+#                         text = output.get('text', [])
+#                         output_text = "".join(text) if isinstance(text, list) else str(text)
+                        
+#                     # Case B: calculated results or data (e.g., df.head() or returned variables)
+#                     elif output_type in ['execute_result', 'display_data']:
+#                         data = output.get('data', {})
+#                         # We prioritize plain text representation
+#                         if 'text/plain' in data:
+#                             text = data['text/plain']
+#                             output_text = "".join(text) if isinstance(text, list) else str(text)
+                    
+#                     # Case C: Errors (tracebacks)
+#                     elif output_type == 'error':
+#                         ename = output.get('ename', 'Error')
+#                         evalue = output.get('evalue', '')
+#                         output_text = f"Error: {ename} - {evalue}"
+#                         # Note: 'traceback' field is also available in 'output' if needed
+                    
+#                     if output_text.strip():
+#                         extracted.append(f"--- [OUTPUT] ---\n{output_text}")
+
+#         return "\n\n".join(extracted)
+
+#     except Exception as e:
+#         print(f"Error parsing {file_path}: {e}")
+#         return ""
 
 def read_all_documents(path: str, embedder_type: str = None, is_ollama_embedder: bool = None,
                                 excluded_dirs: List[str] = None, excluded_files: List[str] = None,
