@@ -134,8 +134,9 @@ async def process_job_auto_match(job_id: str):
         
         hybrid_results = await hybrid.search(
             project_description=requirements.original_description,
-            required_tech=requirements.required_tech,
-            required_domains=requirements.required_domains,
+            # required_tech=requirements.required_tech,
+            job_title=requirements.job_title,
+            # required_domains=requirements.required_domains,
             min_vetted_score=requirements.min_vetted_score,
             top_k=50
         )

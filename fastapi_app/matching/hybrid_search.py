@@ -1,6 +1,6 @@
 """
 Hybrid Search - Stage 1
-Combines SQL filtering with Vector semantic search using RRF
+Combines Agentic SQL with Vector semantic search using RRF
 """
 
 import logging
@@ -41,7 +41,7 @@ class HybridMatch:
 
 class HybridSearch:
     """
-    SQL + Vector hybrid search with Reciprocal Rank Fusion
+    Agentic SQL + Vector hybrid search with Reciprocal Rank Fusion
     
     RRF Formula: score(item) = Σ [1 / (k + rank_i)]
     Where k=60 (standard constant from research)
@@ -49,13 +49,13 @@ class HybridSearch:
     
     def __init__(self):
         try:
-            from database import get_supabase_client
+            from matching.agentic_sql_agent import AgenticSQLAgent
             from matching.vector_search import VectorSearch
             
-            self.db = get_supabase_client()
+            self.sql_agent = AgenticSQLAgent()
             self.vector_search = VectorSearch()
             
-            logger.info("✅ Hybrid Search initialized")
+            logger.info("✅ Hybrid Search initialized (Agentic SQL + Vector)")
         except Exception as e:
             logger.error(f"Hybrid Search init failed: {e}")
             raise
@@ -63,39 +63,40 @@ class HybridSearch:
     async def search(
         self,
         project_description: str,
-        required_tech: List[str] = None,
-        required_domains: List[str] = None,
+        job_title: str = "",
         min_vetted_score: int = 50,
         top_k: int = 50,
-        rrf_k: int = 60
+        rrf_k: int = 60,
+        # Legacy parameters (ignored, kept for compatibility)
+        required_tech: List[str] = None,
+        required_domains: List[str] = None,
     ) -> List[HybridMatch]:
         """
         Hybrid search with RRF fusion
         
         Args:
             project_description: Job description
-            required_tech: Must-have technologies (SQL filter)
-            required_domains: Must-have domains (SQL filter)
-            min_vetted_score: Minimum quality threshold
+            job_title: Job title
+            min_vetted_score: Minimum quality threshold (used as hint for agent)
             top_k: Number of results to return
             rrf_k: RRF constant (default 60 from research)
         
         Returns:
             List of HybridMatch ranked by RRF score
         """
-        logger.info(f"🔍 Hybrid search: {top_k} candidates")
+        logger.info(f"🔍 Hybrid search: '{job_title or project_description[:60]}...'")
         
         # ============================================================
-        # STEP 1: SQL Search (Hard filters)
+        # STEP 1: Agentic SQL Search
         # ============================================================
-        sql_results = self._sql_search(
-            required_tech=required_tech,
-            required_domains=required_domains,
-            min_score=min_vetted_score,
-            limit=100  # Get more for fusion
+        sql_results = await self.sql_agent.search(
+            job_description=project_description,
+            job_title=job_title,
+            max_iterations=3,
+            target_count=100
         )
         
-        logger.info(f"   📊 SQL: {len(sql_results)} candidates")
+        logger.info(f"   📊 Agentic SQL: {len(sql_results)} candidates")
         
         # ============================================================
         # STEP 2: Vector Search (Semantic similarity)
@@ -127,35 +128,6 @@ class HybridSearch:
         
         return top_matches
     
-    def _sql_search(
-        self,
-        required_tech: List[str],
-        required_domains: List[str],
-        min_score: int,
-        limit: int
-    ) -> List[Dict[str, Any]]:
-        """SQL search with filters"""
-        try:
-            query = self.db.client.table('candidates').select('*')
-            
-            if min_score:
-                query = query.gte('vetted_score', min_score)
-            
-            if required_tech:
-                query = query.overlaps('tech_stack', required_tech)
-            
-            if required_domains:
-                query = query.overlaps('domains', required_domains)
-            
-            query = query.order('vetted_score', desc=True).limit(limit)
-            
-            response = query.execute()
-            return response.data if response.data else []
-            
-        except Exception as e:
-            logger.error(f"SQL search failed: {e}")
-            return []
-    
     def _reciprocal_rank_fusion(
         self,
         sql_results: List[Dict],
@@ -167,8 +139,6 @@ class HybridSearch:
         """
         # Build rank dictionaries (1-indexed)
         sql_ranks = {r['id']: idx + 1 for idx, r in enumerate(sql_results)}
-        
-        # FIX: VectorMatch objects from vector_search
         vector_ranks = {v.candidate_id: idx + 1 for idx, v in enumerate(vector_results)}
         
         # All unique candidates
@@ -189,7 +159,7 @@ class HybridSearch:
             
             # Get metadata
             sql_data = sql_lookup.get(cand_id, {})
-            vec_data = vector_lookup.get(cand_id)  # This is a VectorMatch object
+            vec_data = vector_lookup.get(cand_id)
             
             match = HybridMatch(
                 candidate_id=cand_id,
@@ -204,8 +174,6 @@ class HybridSearch:
                 portfolio_quality=sql_data.get('portfolio_quality', 'Unknown'),
                 estimated_hourly_rate=sql_data.get('estimated_hourly_rate'),
                 project_count=sql_data.get('project_count', 0),
-                
-                # FIX: Use correct VectorMatch attributes
                 vector_highlights=vec_data.highlights if vec_data else {},
                 best_match_text=vec_data.best_match_text if vec_data else '',
                 best_match_type=vec_data.best_match_type if vec_data else ''
