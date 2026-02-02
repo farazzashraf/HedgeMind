@@ -643,6 +643,81 @@ async def reject_match_endpoint(match_id: str):
         logger.error(f"Rejection failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+
+@router.post("/matches/{match_id}/mark-reviewed")
+async def mark_match_viewed(match_id: str, background_tasks: BackgroundTasks):
+    """Mark a job_candidate row as viewed by the client and set timestamp.
+    Also schedules emails to the candidate (developer) and admin notifying them of the review.
+    """
+    db = SupabaseClient()
+    try:
+        update_res = db.client.from_("job_candidates").update({
+            "is_viewed_by_client": True,
+            "client_reviewed_at": "now()",
+            "updated_at": "now()"
+        }).eq("id", match_id).execute()
+        
+        logger.info(f"Marked match {match_id} as viewed by client.")
+        # surface supabase client errors if any
+        err = getattr(update_res, 'error', None)
+        if err:
+            logger.error(f"Failed to mark match {match_id} viewed: {err}")
+            raise Exception(err)
+
+        # Fetch enriched match info to send emails (jobs, candidate profile, client info)
+        try:
+            fetch_res = db.client.from_("job_candidates").select(
+                "id, job_id, candidate_id, ai_match_score, client_reviewed_at,"
+                " jobs(id, title, client_id, profiles_clients(email, company_name, first_name, last_name)),"
+                " profiles_candidate(email, first_name, last_name)"
+            ).eq("id", match_id).single().execute()
+
+            match_row = fetch_res.data or {}
+        except Exception as e:
+            logger.warning(f"Could not fetch match details for emails: {e}")
+            match_row = {}
+
+        # Prepare email bodies
+        def _send_review_emails(match_info: dict):
+            try:
+                job = (match_info.get("jobs") or {})
+                cand = (match_info.get("profiles_candidate") or {})
+                client = (job.get("profiles_clients") or {}) if job else {}
+
+                job_title = job.get("title") or "a project"
+                candidate_email = cand.get("email")
+                candidate_name = f"{cand.get('first_name', '')} {cand.get('last_name', '')}".strip() or "Developer"
+                client_name = client.get('company_name') or client.get('first_name') or "Client"
+                reviewed_at = match_info.get("client_reviewed_at")
+
+                # Developer email
+                if candidate_email:
+                    subj_dev = f"Your profile was reviewed by {client_name} — {job_title}"
+                    plain_dev = f"Hi {candidate_name},\n\nGood news — the client ({client_name}) reviewed your profile for the project: \"{job_title}\" on {reviewed_at or 'now'}.\n\nVisit the dashboard to view details: {email_service.frontend_url}/dashboard/developer/auto-matches\n\nBest,\nVetrics Team"
+                    html_dev = f"<p>Hi {candidate_name},</p><p>Good news — the client (<strong>{client_name}</strong>) reviewed your profile for the project: <strong>\"{job_title}\"</strong> on {reviewed_at or 'now'}.</p><p><a href=\"{email_service.frontend_url}/dashboard/developer/auto-matches\">View in dashboard →</a></p><p>Best,<br/>Vetrics Team</p>"
+                    email_service._send_email(candidate_email, subj_dev, plain_dev, html_dev)
+
+                # Admin email (single admin address configured)
+                admin_to = getattr(email_service, 'admin_email', None)
+                if admin_to:
+                    subj_admin = f"Client reviewed candidate for {job_title}"
+                    plain_admin = f"Admin,\n\nThe client ({client_name}) reviewed candidate {cand.get('email') or cand.get('first_name')} for the project: \"{job_title}\" on {reviewed_at or 'now'}.\n\nMatch ID: {match_info.get('id')}\n\nView admin dashboard: {email_service.frontend_url}/dashboard/admin\n\nRegards,\nVetrics System"
+                    html_admin = f"<p>Admin,</p><p>The client (<strong>{client_name}</strong>) reviewed candidate <strong>{cand.get('email') or cand.get('first_name')}</strong> for the project: <strong>\"{job_title}\"</strong> on {reviewed_at or 'now'}.</p><p>Match ID: {match_info.get('id')}</p><p><a href=\"{email_service.frontend_url}/dashboard/admin\">Open admin dashboard →</a></p>"
+                    email_service._send_email(admin_to, subj_admin, plain_admin, html_admin)
+
+            except Exception as e:
+                logger.error(f"Error sending review emails: {e}")
+
+        # Schedule email sending in background so response is immediate
+        background_tasks.add_task(_send_review_emails, match_row)
+
+        return {"status": "success"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Mark reviewed failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @matching_router.post("/jobs")
 async def match_jobs_batch_endpoint(payload: Dict[str, Any], background_tasks: BackgroundTasks):
     """
