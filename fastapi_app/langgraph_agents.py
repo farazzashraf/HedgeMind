@@ -201,10 +201,10 @@ class LangGraphAgents:
     def _init_llm_clients(self):
         # Configuration per provider
         if self.provider == "openrouter":
-            self.model = "deepseek/deepseek-v3.2"
+            self.model = "openai/gpt-oss-120b:free"
             self.reasoning_model = "tngtech/deepseek-r1t2-chimera:free"
-            self.supported_model = "deepseek/deepseek-v3.2"
-            self.fallback_model = "mistralai/devstral-2512:free"
+            self.supported_model = "openai/gpt-oss-120b:free"
+            self.fallback_model = "mistralai/mistral-small-3.1-24b-instruct:free"
             base_url = "https://openrouter.ai/api/v1"
             api_key = self.openrouter_key
         elif self.provider == "groq":
