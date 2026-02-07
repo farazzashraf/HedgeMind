@@ -211,7 +211,7 @@ async def run_assessment(assessment_id: str, repo_urls: List[str], candidate_id:
                 project_id=project_id,
                 store_to_qdrant=True, 
                 assessment_id=assessment_id,
-                candidate_emails=[github_email]
+                candidate_emails=None  # Skip email verification for faster analysis
             )
             assessments[assessment_id]["phases_completed"] += 1
             update_progress()

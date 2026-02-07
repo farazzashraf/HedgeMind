@@ -879,9 +879,10 @@ class DatabaseManager:
                 repo_name = os.path.basename(repo_url_or_path)
                 save_repo_dir = repo_url_or_path
             
-            # 🔍 Verify Authenticity Logic
-            if candidate_emails:
-                verify_repo_authenticity(save_repo_dir, candidate_emails)
+            # 🔍 Verify Authenticity Logic - DISABLED FOR FASTER ANALYSIS
+            # Skip email verification to speed up portfolio analysis
+            # if candidate_emails:
+            #     verify_repo_authenticity(save_repo_dir, candidate_emails)
 
             save_db_file = os.path.join(root_path, "databases", f"{repo_name}.pkl")
             os.makedirs(save_repo_dir, exist_ok=True)
