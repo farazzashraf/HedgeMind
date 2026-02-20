@@ -1,16 +1,17 @@
 import logging
 from typing import List, Optional, Dict, Any
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import asyncio
 from datetime import datetime
+import os
+import httpx
+import base64
+import json
 
 from fastapi import APIRouter, HTTPException, BackgroundTasks
-from matching.custom_sql_agent import CustomSQLAgent
 from matching.models import CandidateMatch
 from matching.vector_search import VectorSearch, search
 from matching.synthesis_agent import SynthesisAgent
-from matching.reasoning_agent import ReasoningAgent
-from matching.categorizer import categorize_candidates
 from email_service import email_service
 from database.supabase_client import SupabaseClient
 from agents.candidate_qa_agent import get_candidate_qa_agent
@@ -62,10 +63,10 @@ def get_agentic_ranker():
         _agentic_ranker = AgenticRanker()
     return _agentic_ranker
 
-def get_sql_agent():
-    global _sql_agent
-    if not _sql_agent: _sql_agent = CustomSQLAgent()
-    return _sql_agent
+# def get_sql_agent():
+#     global _sql_agent
+#     if not _sql_agent: _sql_agent = CustomSQLAgent()
+#     return _sql_agent
 
 def get_vector_search():
     global _vector_search
@@ -79,10 +80,10 @@ def get_synthesis_agent():
     if not _synthesis_agent: _synthesis_agent = SynthesisAgent()
     return _synthesis_agent
 
-def get_reasoning_agent():
-    global _reasoning_agent
-    if not _reasoning_agent: _reasoning_agent = ReasoningAgent()
-    return _reasoning_agent
+# def get_reasoning_agent():
+#     global _reasoning_agent
+#     if not _reasoning_agent: _reasoning_agent = ReasoningAgent()
+#     return _reasoning_agent
 
 class ProjectMatchRequest(BaseModel):
     description: str
@@ -238,120 +239,6 @@ async def process_job_auto_match(job_id: str):
     except Exception as e:
         logger.error(f"Auto-match failed: {e}", exc_info=True)
 
-
-# async def process_job_auto_match(job_id: str):
-#     """
-#     Background Task: Runs the full AI matching pipeline for a job
-#     and stores results in the database.
-#     """
-#     logger.info(f"🤖 STARTED: Auto-match pipeline for Job {job_id}")
-#     db = SupabaseClient()
-    
-#     try:
-#         # 1. Fetch Job Details
-#         job_res = db.client.from_("jobs").select("title, description, required_skills, required_domains").eq("id", job_id).single().execute()
-#         if not job_res.data:
-#             logger.error(f"❌ Job {job_id} not found for auto-match")
-#             return
-        
-#         job = job_res.data
-#         job_description = job["description"]
-#         job_title = job["title"]
-
-#         # 2. Pipeline Execution
-        
-#         # [A] SQL Stage
-#         agent = get_sql_agent()
-#         agent_result = agent.find_best_candidates(job_description)
-#         sql_candidates = agent_result.candidates
-        
-#         if not sql_candidates:
-#             logger.info(f"ℹ️ No SQL candidates found for job {job_id}")
-#             return
-
-#         # [B] Vector Stage
-#         vector = get_vector_search()
-#         pipeline_candidates = []
-#         if vector:
-#             candidate_ids = [c.candidate_id for c in sql_candidates]
-#             # Use query from SQL agent or fallback to description
-#             v_query = agent_result.vector_query or job_description
-            
-#             try:
-#                 vector_matches = await search(
-#                     project_description=v_query,
-#                     candidate_ids=candidate_ids,
-#                     top_k=7,
-#                     mode='controlled'
-#                 )
-                
-#                 # Merge scores
-#                 sql_lookup = {c.candidate_id: c for c in sql_candidates}
-#                 for vm in vector_matches:
-#                     if vm.candidate_id in sql_lookup:
-#                         orig = sql_lookup[vm.candidate_id]
-#                         orig.combined_score = vm.vector_score
-#                         # Store highlight text for reasoning agent
-#                         orig.best_match_text = vm.best_match_text 
-#                         pipeline_candidates.append(orig)
-#             except Exception as e:
-#                 logger.error(f"Vector search warning: {e}")
-#                 pipeline_candidates = sql_candidates[:7]
-#         else:
-#             pipeline_candidates = sql_candidates[:7]
-
-#         # [C] Reasoning & Selection Stage
-#         reasoning = get_reasoning_agent()
-#         # Returns top 5 fully evaluated candidates
-#         selected = await reasoning.select_top_k(pipeline_candidates, job_description, k=5)
-        
-#         # [D] Synthesis (Optional summary generation)
-#         synthesis = get_synthesis_agent()
-#         if selected:
-#             await synthesis.synthesize_batch(selected, job_description)
-
-#         # 3. Persistence
-#         final_insertion_data = []
-#         for match in selected:
-#             # Determine reasoning text
-#             reason = "AI Match"
-#             if match.brief and match.brief.selection_rationale:
-#                 reason = match.brief.selection_rationale
-#             elif match.best_match_text:
-#                 reason = match.best_match_text[:500]
-
-#             final_insertion_data.append({
-#                 "job_id": job_id,
-#                 "candidate_id": match.candidate_id,
-#                 "source": "ai_match",
-#                 "ai_match_score": int(match.combined_score),
-#                 "match_reasoning": reason,
-#                 "developer_status": "pending_approval", # Wait for admin/client review
-#                 "ai_matched_at": datetime.utcnow().isoformat()
-#             })
-            
-#         if final_insertion_data:
-#             insert_res = db.client.from_("job_candidates").insert(final_insertion_data).execute()
-#             inserted_rows = insert_res.data or []
-
-#             # 4. Notification
-#             email_service.send_admin_match_notification(
-#                 job_title=job_title,
-#                 candidate_count=len(inserted_rows),
-#                 matches=[{
-#                     "match_id": r.get("id"),
-#                     "candidate_id": r.get("candidate_id"),
-#                     "match_score": r.get("ai_match_score")
-#                 } for r in inserted_rows]
-#             )
-            
-#             logger.info(f"✅ COMPLETED: Auto-match for Job {job_id} - Found {len(final_insertion_data)} matches")
-#         else:
-#             logger.info(f"ℹ️ Auto-match finished with 0 final selections for Job {job_id}")
-
-#     except Exception as e:
-#         logger.error(f"❌ CRITICAL: Auto-match logic failed for {job_id}: {e}", exc_info=True)
-
 # --- API ENDPOINTS ---
 
 @router.get("/matches/pending")
@@ -389,34 +276,6 @@ async def trigger_auto_match_endpoint(job_id: str, background_tasks: BackgroundT
     background_tasks.add_task(process_job_auto_match, job_id)
     return {"status": "triggered", "message": "AI matching started in background"}
 
-# @router.post("/jobs/{job_id}/extract-requirements")
-# async def extract_job_requirements_endpoint(job_id: str, background_tasks: BackgroundTasks):
-#     """
-#     Background task to extract requirements using LLM.
-#     """
-#     async def _extract_task(jid):
-#         db = SupabaseClient()
-#         agent = get_sql_agent()
-#         try:
-#             job_data = db.client.from_("jobs").select("title, description").eq("id", jid).single().execute()
-#             if job_data.data:
-#                 job = job_data.data
-#                 extracted = agent.extract_requirements(job["description"], job["title"])
-                
-#                 db.client.from_("jobs").update({
-#                     "required_skills": extracted.get("required_skills", []),
-#                     "required_domains": extracted.get("required_domains", []),
-#                     "seniority_level": extracted.get("seniority_level", "Mid-Level"),
-#                     "ai_extraction_status": "completed",
-#                     "extracted_at": "now()"
-#                 }).eq("id", jid).execute()
-#                 logger.info(f"✅ Requirements extracted for Job {jid}")
-#         except Exception as e:
-#             logger.error(f"Extraction failed: {e}")
-
-#     background_tasks.add_task(_extract_task, job_id)
-#     return {"status": "triggered"}
-
 # Update requirement extraction endpoint
 @router.post("/jobs/{job_id}/extract-requirements")
 async def extract_job_requirements_endpoint(job_id: str, background_tasks: BackgroundTasks):
@@ -452,33 +311,6 @@ async def extract_job_requirements_endpoint(job_id: str, background_tasks: Backg
     
     background_tasks.add_task(_extract_task, job_id)
     return {"status": "triggered"}
-
-# @router.post("/approve-match/{match_id}")
-# async def approve_match_endpoint(match_id: str):
-#     """Admin approves a match -> Candidate gets notified + admin_approved=True."""
-#     db = SupabaseClient()
-#     try:
-#         match_query = db.client.from_("job_candidates").select("*, jobs(title), profiles_candidate(email, first_name)").eq("id", match_id).single().execute()
-#         if not match_query.data: raise HTTPException(status_code=404, detail="Match not found")
-#         m_data = match_query.data
-        
-#         # Update Status AND admin_approved
-#         db.client.from_("job_candidates").update({
-#             "developer_status": "pending",
-#             "admin_approved": True,  # <--- UPDATED HERE
-#             "updated_at": "now()"
-#         }).eq("id", match_id).execute()
-        
-#         email_service.send_candidate_match_notification(
-#             candidate_email=m_data["profiles_candidate"]["email"],
-#             job_title=m_data["jobs"]["title"],
-#             match_score=m_data["ai_match_score"]
-#         )
-#         return {"status": "success"}
-#     except Exception as e:
-#         logger.error(f"Approval failed: {e}")
-#         raise HTTPException(status_code=500, detail=str(e))
-
 
 @router.post("/approve-match/{match_id}")
 async def approve_match_endpoint(match_id: str):
@@ -851,384 +683,153 @@ async def candidate_preload_endpoint(candidate_id: str):
         logger.error(f"Preload failed for {candidate_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-# @router.post("/match")
-# async def match_candidates(request: ProjectMatchRequest):
-#     steps = []
-#     steps.append({"step": "init", "status": "running", "message": "Starting pipeline..."})
+# ============================================================================
+# GITHUB OAUTH REVOCATION ENDPOINT
+# ============================================================================
+
+class GitHubRevokeRequest(BaseModel):
+    """Request model for revoking GitHub access"""
+    access_token: str = Field(..., description="GitHub access token to revoke")
+
+@router.post("/github/revoke-grant")
+async def revoke_github_auth(request: GitHubRevokeRequest):
+    """
+    Revoke GitHub OAuth application grant from GitHub's side.
+    This removes the app's access to the user's GitHub account.
     
-#     # --- STAGE 1: SQL ---
-#     agent = get_sql_agent()
-#     steps.append({"step": "sql", "status": "running", "message": "SQL Agent exploring database..."})
-    
-#     agent_result = agent.find_best_candidates(request.description)
-#     sql_candidates = agent_result.candidates
-#     extracted_criteria = agent_result.extracted_criteria
-    
-#     steps.append({"step": "sql", "status": "complete", "message": f"Found {len(sql_candidates)} candidates via SQL"})
-
-#     requirements = {
-#         "tech_stack": extracted_criteria.get("tech_stack", []),
-#         "domains": extracted_criteria.get("domains", []),
-#         "complexity": extracted_criteria.get("seniority", "Unknown"),
-#     }
-
-#     if not sql_candidates:
-#         return {"requirements": requirements, "matches": [], "pipeline_logs": steps}
-
-#     # --- STAGE 2: VECTOR ---
-#     steps.append({"step": "vector", "status": "running", "message": "Vector Agent analyzing semantics..."})
-#     vector = get_vector_search()
-#     pipeline_candidates = []
-
-#     if vector:
-#         try:
-#             candidate_ids = [c.candidate_id for c in sql_candidates]
-#             v_query = agent_result.vector_query or request.description
-
-#             # Use unified async search API in 'controlled' mode (LLM-driven)
-#             vector_matches = await search(
-#                 project_description=v_query,
-#                 candidate_ids=candidate_ids,
-#                 top_k=7,
-#                 mode='controlled',
-#                 max_iters=3,
-#                 min_confidence=0.75
-#             )
-
-#             # Hydrate matches back into CandidateMatch objects
-#             sql_lookup = {c.candidate_id: c for c in sql_candidates}
-#             for vm in vector_matches:
-#                 if vm.candidate_id in sql_lookup:
-#                     orig = sql_lookup[vm.candidate_id]
-#                     orig.vector_score = vm.vector_score
-#                     orig.combined_score = vm.vector_score
-#                     orig.best_match_text = vm.best_match_text
-#                     orig.vector_highlights = vm.highlights
-#                     pipeline_candidates.append(orig)
-
-#             steps.append({"step": "vector", "status": "complete", "message": f"Ranked {len(pipeline_candidates)} candidates"})
-#         except Exception as e:
-#             logger.error(f"Vector search failed: {e}")
-#             pipeline_candidates = sql_candidates[:7]
-#             steps.append({"step": "vector", "status": "error", "message": "Vector search failed, using SQL pool"})
-#     else:
-#         pipeline_candidates = sql_candidates[:7]
-
-#     # --- STAGE 3: CATEGORIZATION ---
-#     steps.append({"step": "categorization", "status": "running", "message": "Categorizer tagging and scoring candidates..."})
-#     try:
-#         pipeline_candidates = categorize_candidates(pipeline_candidates, requirements)
-#         steps.append({"step": "categorization", "status": "complete", "message": "Candidates categorized"})
-#     except Exception as e:
-#         logger.error(f"Categorization failed: {e}")
-#         steps.append({"step": "categorization", "status": "error", "message": "Categorization failed"})
-
-#     # --- STAGE 4: REASONING ---
-#     steps.append({"step": "reasoning", "status": "running", "message": "Reasoning Agent (Board) debating..."})
-#     reasoning = get_reasoning_agent()
-
-#     # Use ReasoningAgent to evaluate candidates and select top-K
-#     final_matches = []
-#     if pipeline_candidates:
-#         # ReasoningAgent.select_top_k will evaluate and return top-5
-#         selected = await reasoning.select_top_k(pipeline_candidates, request.description, k=5, concurrency=2)
-
-#         # --- STAGE 5: SYNTHESIS (generate final briefs only for top candidates) ---
-#         steps.append({"step": "synthesis", "status": "running", "message": "Synthesis Agent generating final reports for top candidates..."})
-#         synthesis = get_synthesis_agent()
-#         if selected:
-#             chunk_size = 3
-#             for i in range(0, len(selected), chunk_size):
-#                 chunk = selected[i:i + chunk_size]
-#                 await synthesis.synthesize_batch(chunk, request.description)
-#         steps.append({"step": "synthesis", "status": "complete", "message": "Final reports generated"})
-
-#         for evaluated in selected:
-#             if not evaluated: continue
-#             match_data = {
-#                 "candidate_id": evaluated.candidate_id,
-#                 "match_score": int(evaluated.combined_score),
-#                 "vetted_score": evaluated.vetted_score,
-#                 "hourly_rate": evaluated.estimated_hourly_rate,
-#                 "tech_stack": evaluated.tech_stack,
-#                 "domains": evaluated.domains,
-#                 "brief": evaluated.brief.model_dump() if evaluated.brief else None,
-#                 "reasoning_debate": evaluated.reasoning_debate,
-#                 "selection_rationale": evaluated.brief.selection_rationale if (evaluated.brief and evaluated.brief.selection_rationale) else (evaluated.best_match_text or "No rationale")
-#             }
-#             final_matches.append(match_data)
-#     else:
-#         final_matches = []
-
-#     steps.append({"step": "reasoning", "status": "complete", "message": "Pipeline finished"})
-
-#     return {
-#         "requirements": requirements,
-#         "matches": final_matches,
-#         "pipeline_logs": steps
-#     }
-
-# @router.post("/jobs/{job_id}/extract-requirements")
-# async def extract_job_requirements_endpoint(job_id: str):
-#     """
-#     Background task to extract requirements from a job posting 
-#     and update the job record with structured data.
-#     """
-#     from database.supabase_client import SupabaseClient
-    
-#     # Initialize connection
-#     agent = get_sql_agent()
-#     db = SupabaseClient()
-    
-#     # 1. Fetch Job Details
-#     try:
-#         # 🚨 FIX: Changed db.supabase -> db.client
-#         job_data = db.client.from_("jobs").select("title, description").eq("id", job_id).single().execute()
+    Docs: https://docs.github.com/en/rest/reference/oauth-authorizations?apiVersion=2022-11-28
+    """
+    try:
+        access_token = request.access_token
+        if not access_token or access_token.strip() == '':
+            raise ValueError("Access token is required")
         
-#         if not job_data.data:
-#             return {"status": "error", "message": "Job not found"}
+        logger.info(f"🔑 Attempting to revoke GitHub token (first 10 chars: {access_token[:10]}...)")
+        
+        # Get GitHub Client ID and Client Secret from environment
+        github_client_id = os.environ.get('GITHUB_CLIENT_ID')
+        github_client_secret = os.environ.get('GITHUB_CLIENT_SECRET')
+        
+        if not github_client_id:
+            logger.warning("⚠️  SUPABASE_GITHUB_CLIENT_ID not set")
+            return {
+                "status": "error",
+                "message": "GitHub Client ID not configured on server",
+                "revoked": False,
+                "error": "Missing configuration"
+            }
+        
+        if not github_client_secret:
+            logger.warning("⚠️  SUPABASE_GITHUB_CLIENT_SECRET not set - using token-based revocation")
+        
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            # ========================================================================
+            # METHOD 1: Use Client Credentials (Most Reliable)
+            # ========================================================================
+            if github_client_secret:
+                logger.info("📡 Method 1: Using client credentials to revoke...")
+                
+                # Get list of grants (authorizations) for the app
+                list_url = "https://api.github.com/user/authorizations"
+                list_headers = {
+                    "Accept": "application/vnd.github+json",
+                    "Authorization": f"Bearer {access_token}",
+                    "X-GitHub-Api-Version": "2022-11-28"
+                }
+                
+                try:
+                    list_response = await client.get(list_url, headers=list_headers)
+                    if list_response.status_code == 200:
+                        authorizations = list_response.json() or []
+                        logger.info(f"📋 Found {len(authorizations)} authorizations")
+                        
+                        # Find and revoke our app's authorization
+                        for auth in authorizations:
+                            if auth.get('app', {}).get('client_id') == github_client_id:
+                                auth_id = auth.get('id')
+                                logger.info(f"🎯 Found our app authorization: {auth_id}")
+                                
+                                # Revoke this specific authorization
+                                revoke_url = f"https://api.github.com/authorizations/{auth_id}"
+                                revoke_response = await client.delete(
+                                    revoke_url,
+                                    headers=list_headers
+                                )
+                                
+                                if revoke_response.status_code in [204, 200]:
+                                    logger.info("✅ GitHub authorization successfully revoked")
+                                    return {
+                                        "status": "success",
+                                        "message": "GitHub access successfully revoked",
+                                        "revoked": True
+                                    }
+                                else:
+                                    logger.warning(f"⚠️  Revoke failed: {revoke_response.status_code} - {revoke_response.text}")
+                                    break
+                except Exception as e:
+                    logger.warning(f"⚠️  Method 1 failed: {e}")
             
-#         job = job_data.data
-        
-#         # 2. Run Extraction via LLM
-#         logger.info(f"🧠 Extracting requirements for job {job_id}...")
-#         extracted = agent.extract_requirements(job["description"], job["title"])
-        
-#         # 3. Update Job Record
-#         update_data = {
-#             "required_skills": extracted["required_skills"],
-#             "required_domains": extracted["required_domains"],
-#             "seniority_level": extracted["seniority_level"],
-#             "ai_extraction_status": "completed",
-#             "extracted_at": "now()"
-#         }
-        
-#         # 🚨 FIX: Changed db.supabase -> db.client
-#         db.client.from_("jobs").update(update_data).eq("id", job_id).execute()
-#         logger.info(f"✅ Job {job_id} updated with requirements")
-        
-#         return {"status": "success", "extracted": extracted}
-        
-#     except Exception as e:
-#         logger.error(f"❌ Job extraction failed: {e}")
-#         # Mark as failed
-#         try:
-#             # 🚨 FIX: Changed db.supabase -> db.client
-#             db.client.from_("jobs").update({"ai_extraction_status": "failed"}).eq("id", job_id).execute()
-#         except: 
-#             pass    
-#         return {"status": "error", "message": str(e)}
-
-# @router.post("/approve-match/{match_id}")
-# async def approve_match_endpoint(match_id: str):
-#     """
-#     Admin approval endpoint to release a match to a developer.
-#      match_id should be the UUID from job_candidates table.
-#     """
-#     from database.supabase_client import SupabaseClient
-#     db = SupabaseClient()
-    
-#     try:
-#         # 1. Fetch match details with job and candidate info
-#         # We need candidate email and job title for the notification
-#         match_query = db.client.from_("job_candidates").select(
-#             "*, jobs(title), profiles_candidate(email, first_name)"
-#         ).eq("id", match_id).single().execute()
-        
-#         if not match_query.data:
-#             return {"status": "error", "message": "Match not found"}
-        
-#         match_data = match_query.data
-#         candidate_id = match_data["candidate_id"]
-#         candidate_email = match_data["profiles_candidate"]["email"]
-#         job_title = match_data["jobs"]["title"]
-#         match_score = match_data["ai_match_score"]
-        
-#         # 2. Update match status to 'pending' (making it visible to developer)
-#         db.client.from_("job_candidates").update({
-#             "developer_status": "pending",
-#             "updated_at": "now()"
-#         }).eq("id", match_id).execute()
-        
-#         # 3. Create Notification in Supabase
-#         notification_data = {
-#             "user_id": candidate_id,
-#             "type": "ai_match",
-#             "title": "New AI Match Found!",
-#             "message": f"You've been matched with a new project: {job_title}. Match Score: {match_score}%",
-#             "metadata": {
-#                 "job_id": match_data["job_id"],
-#                 "match_id": match_id,
-#                 "score": match_score
-#             }
-#         }
-#         db.client.from_("notifications").insert(notification_data).execute()
-        
-#         # 4. Send Email to Candidate
-#         if candidate_email:
-#             email_service.send_candidate_match_notification(
-#                 candidate_email=candidate_email,
-#                 job_title=job_title,
-#                 match_score=match_score
-#             )
+            # ========================================================================
+            # METHOD 2: Revoke via Applications Endpoint (Fallback)
+            # ========================================================================
+            logger.info("📡 Method 2: Using applications endpoint...")
+            import base64
+            auth_str = f"{github_client_id}:{github_client_secret}" if github_client_secret else ""
+            auth_b64 = base64.b64encode(auth_str.encode()).decode() if auth_str else ""
             
-#         logger.info(f"✅ Match {match_id} approved. Candidate {candidate_id} notified.")
-#         return {"status": "success", "message": "Match approved and candidate notified."}
-        
-#     except Exception as e:
-#         logger.error(f"❌ Failed to approve match {match_id}: {e}")
-#         return {"status": "error", "message": str(e)}
-
-
-# @router.post("/reject-match/{match_id}")
-# async def reject_match_endpoint(match_id: str):
-#     """
-#     Admin endpoint to reject an AI-generated match.
-#     Action: Hard deletes the row from 'job_candidates'.
-#     """
-#     from database.supabase_client import SupabaseClient
-#     db = SupabaseClient()
-
-#     try:
-#         # CHANGE: Use .delete() instead of .update() to remove it from the table entirely
-#         response = db.client.from_("job_candidates").delete().eq("id", match_id).execute()
-
-#         # Optional: Check if a row was actually deleted
-#         if not response.data:
-#             logger.warning(f"⚠️ Match {match_id} not found or already deleted.")
-
-#         logger.info(f"🗑️ Match {match_id} permanently deleted by admin.")
-#         return {"status": "success", "message": "Match deleted."}
-
-#     except Exception as e:
-#         logger.error(f"❌ Failed to reject match {match_id}: {e}")
-#         return {"status": "error", "message": str(e)}
-
-# @router.post("/jobs/{job_id}/auto-match")
-# async def trigger_auto_match_endpoint(job_id: str):
-#     """
-#     Triggers the AI Auto-Matching pipeline for a specific job.
-#     Called after project posting.
-#     """
-#     from database.supabase_client import SupabaseClient
-#     from datetime import datetime
-    
-#     db = SupabaseClient()
-    
-#     # 1. Fetch Job Details
-#     try:
-#         job_res = db.client.from_("jobs").select("title, description, required_skills, required_domains").eq("id", job_id).single().execute()
-#         if not job_res.data:
-#             return {"status": "error", "message": "Job not found"}
-        
-#         job = job_res.data
-#         job_description = job["description"]
-#         job_title = job["title"]
-        
-#         # 2. Run Matching Logic (Same as /match endpoint but background)
-#         # We'll re-use the logic but save it to DB
-        
-#         # --- PHASE A: Find Candidates ---
-#         agent = get_sql_agent()
-#         agent_result = agent.find_best_candidates(job_description)
-#         sql_candidates = agent_result.candidates
-        
-#         if not sql_candidates:
-#             return {"status": "success", "message": "No suitable candidates found for auto-match."}
-
-#         # --- PHASE B: Vector Search ---
-#         vector = get_vector_search()
-#         pipeline_candidates = []
-#         if vector:
-#             candidate_ids = [c.candidate_id for c in sql_candidates]
-#             v_query = agent_result.vector_query or job_description
-#             vector_matches = await search(
-#                 project_description=v_query,
-#                 candidate_ids=candidate_ids,
-#                 top_k=7,
-#                 mode='controlled'
-#             )
-#             sql_lookup = {c.candidate_id: c for c in sql_candidates}
-#             for vm in vector_matches:
-#                 if vm.candidate_id in sql_lookup:
-#                     orig = sql_lookup[vm.candidate_id]
-#                     orig.combined_score = vm.vector_score
-#                     pipeline_candidates.append(orig)
-#         else:
-#             pipeline_candidates = sql_candidates[:7]
-
-#         # --- PHASE C: Reasoning & Selection ---
-#         reasoning = get_reasoning_agent()
-#         selected = await reasoning.select_top_k(pipeline_candidates, job_description, k=5)
-        
-#         # --- PHASE D: Synthesis (Optional for auto-match, but good for summary) ---
-#         synthesis = get_synthesis_agent()
-#         if selected:
-#             await synthesis.synthesize_batch(selected, job_description)
-
-#         # 3. Store Matches in 'pending_approval' state
-#         final_insertion_data = []
-#         for match in selected:
-#             final_insertion_data.append({
-#                 "job_id": job_id,
-#                 "candidate_id": match.candidate_id,
-#                 "source": "ai_match",
-#                 "ai_match_score": int(match.combined_score),
-#                 "match_reasoning": match.brief.selection_rationale if (match.brief and match.brief.selection_rationale) else (match.best_match_text or "AI Match"),
-#                 "developer_status": "pending_approval",
-#                 "ai_matched_at": datetime.utcnow().isoformat()
-#             })
+            revoke_url = f"https://api.github.com/applications/{github_client_id}/token"
             
-#         if final_insertion_data:
-#             # Insert and capture inserted rows (to get match IDs)
-#             insert_res = db.client.from_("job_candidates").insert(final_insertion_data).execute()
-#             inserted_rows = insert_res.data or []
-
-#             # 4. Notify Admin (include match IDs so email links can point to admin page)
-#             email_service.send_admin_match_notification(
-#                 job_title=job_title,
-#                 candidate_count=len(inserted_rows),
-#                 matches=[{
-#                     "match_id": r.get("id"),
-#                     "candidate_id": r.get("candidate_id"),
-#                     "match_score": r.get("ai_match_score")
-#                 } for r in inserted_rows]
-#             )
+            revoke_headers = {
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28"
+            }
             
-#             logger.info(f"🚀 Auto-match complete for job {job_id}. {len(final_insertion_data)} matches pending approval.")
-#             return {"status": "success", "matches_found": len(final_insertion_data)}
+            revoke_body = {"access_token": access_token}
+            
+            if auth_b64:
+                revoke_headers["Authorization"] = f"Basic {auth_b64}"
+            
+            logger.info(f"🔗 Calling: {revoke_url}")
+            try:
+                # Use request() method with json parameter (supports all HTTP methods)
+                response = await client.request(
+                    'DELETE',
+                    revoke_url,
+                    headers=revoke_headers,
+                    json=revoke_body
+                )
+                
+                logger.info(f"✅ GitHub API response: {response.status_code}")
+                
+                if response.status_code in [204, 200]:
+                    logger.info("✅ GitHub token successfully revoked via applications endpoint")
+                    return {
+                        "status": "success",
+                        "message": "GitHub access successfully revoked",
+                        "revoked": True
+                    }
+                else:
+                    logger.warning(f"⚠️  Applications endpoint returned: {response.status_code}")
+                    logger.debug(f"Response: {response.text}")
+            except Exception as e:
+                logger.error(f"❌ Applications endpoint error: {e}")
         
-#         return {"status": "success", "message": "No confident AI matches found."}
-
-#     except Exception as e:
-#         logger.error(f"❌ Auto-matching failed for job {job_id}: {e}")
-#         return {"status": "error", "message": str(e)}
-
-
-# @matching_router.post("/jobs")
-# async def match_jobs_endpoint(payload: Dict[str, Any]):
-#     """
-#     Receives `{ candidate_id, jobs: [{id, title, description, ...}, ...] }` from frontend.
-#     For each job, schedule the background auto-matching pipeline via
-#     the existing `trigger_auto_match_endpoint` function.
-#     Returns immediately with list of scheduled job ids.
-#     """
-#     try:
-#         jobs = payload.get("jobs", []) or []
-#         scheduled = []
-
-#         for job in jobs:
-#             job_id = job.get("id") or job.get("job_id")
-#             if not job_id:
-#                 continue
-#             # Fire-and-forget: schedule the auto-match coroutine
-#             try:
-#                 asyncio.create_task(trigger_auto_match_endpoint(job_id))
-#                 scheduled.append(job_id)
-#             except Exception as e:
-#                 logger.error(f"Failed to schedule auto-match for {job_id}: {e}")
-
-#         return {"scheduled": scheduled, "status": "triggered"}
-#     except Exception as e:
-#         logger.error(f"Error in /api/matching/jobs: {e}")
-#         return {"scheduled": [], "status": "error", "message": str(e)}
+        logger.warning("⚠️  All revocation methods failed or not configured")
+        return {
+            "status": "partial",
+            "message": "Revocation attempted but may have failed. Check GitHub Settings → Applications to verify.",
+            "revoked": True
+        }
+        
+    except ValueError as e:
+        logger.error(f"Revoke validation error: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"GitHub revoke failed: {e}", exc_info=True)
+        # Don't fail the disconnection process - it's non-critical
+        return {
+            "status": "error",
+            "message": "Could not revoke GitHub access, but other cleanup should proceed",
+            "revoked": False,
+            "error": str(e)
+        }
