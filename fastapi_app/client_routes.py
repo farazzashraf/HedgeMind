@@ -950,19 +950,59 @@ async def direct_hire_endpoint(match_id: str):
 
 
 @router.post("/offer/{match_id}/respond")
-async def respond_to_offer_endpoint(match_id: str, payload: OfferResponseRequest):
+async def respond_to_offer_endpoint(match_id: str, payload: OfferResponseRequest, background_tasks: BackgroundTasks):
     """Developer accepts or declines an interview/hire offer"""
     db = SupabaseClient()
     try:
-        # payload.response will be either 'accepted' or 'declined' from frontend
-        new_status = "hired" if payload.response == "accepted" else "rejected"
+        response_status = payload.response # 'accepted' or 'declined'
         
+        # 1. Fetch deep info for notifications
+        match_query = db.client.from_("job_candidates").select(
+            "*, jobs(title, profiles_clients(email, first_name, company_name)), profiles_candidate(first_name, last_name, email)"
+        ).eq("id", match_id).single().execute()
+        
+        if not match_query.data:
+            raise HTTPException(status_code=404, detail="Match not found")
+        
+        m_data = match_query.data
+        cand_name = f"{m_data.get('profiles_candidate', {}).get('first_name', '')} {m_data.get('profiles_candidate', {}).get('last_name', '')}".strip()
+        job_title = m_data.get("jobs", {}).get("title", "Project")
+
+        # 2. Update Database
+        # We update hire_status to match the response so Admin/Client see it clearly
         db.client.from_("job_candidates").update({
-            "developer_status": new_status,
+            "candidate_response": response_status,
+            "candidate_response_at": "now()",
+            "hire_status": "accepted" if response_status == "accepted" else "declined",
             "updated_at": "now()"
         }).eq("id", match_id).execute()
         
-        return {"status": "success", "message": f"Offer {payload.response}"}
+        # 3. Notification Task
+        def send_notifications():
+            try:
+                client_info = m_data.get("jobs", {}).get("profiles_clients", {})
+                if isinstance(client_info, list): client_info = client_info[0]
+                
+                client_email = client_info.get("email")
+                
+                # Email to Client
+                if client_email:
+                    subject = f"✅ Interview {response_status.capitalize()}: {cand_name}"
+                    html = f"<h3>Good News!</h3><p><strong>{cand_name}</strong> has <strong>{response_status}</strong> your interview request for <strong>{job_title}</strong>.</p><p>Check your dashboard to coordinate next steps.</p>"
+                    email_service._send_email(client_email, subject, html, html)
+
+                # Email to Admin
+                admin_email = getattr(email_service, 'admin_email', 'admin@vetrics.io')
+                admin_subject = f"📢 Admin Alert: Candidate {response_status.capitalize()} Interview"
+                admin_html = f"<p>Candidate <strong>{cand_name}</strong> has <strong>{response_status}</strong> the interview for <strong>{job_title}</strong> (Client: {client_info.get('company_name')}).</p>"
+                email_service._send_email(admin_email, admin_subject, admin_html, admin_html)
+
+            except Exception as e:
+                logger.error(f"Notification error: {e}")
+
+        background_tasks.add_task(send_notifications)
+        
+        return {"status": "success", "message": f"Response {response_status} recorded"}
     except Exception as e:
         logger.error(f"Failed to respond to offer: {e}")
         raise HTTPException(status_code=500, detail=str(e))
