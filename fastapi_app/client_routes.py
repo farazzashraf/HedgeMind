@@ -281,9 +281,10 @@ async def get_all_matches():
     """
     db = SupabaseClient()
     try:
-        # 🚨 ADDED is_viewed_by_client AND client_reviewed_at TO THE SELECT QUERY 🚨
+        # 🚨 ADDED: client_action, hire_status, interview_scheduled_at, interview_notes, candidate_response
         response = db.client.from_("job_candidates").select(
             "id, job_id, candidate_id, ai_match_score, match_reasoning, ai_matched_at, developer_status, admin_approved, is_viewed_by_client, client_reviewed_at, "
+            "client_action, hire_status, interview_scheduled_at, interview_notes, candidate_response, "
             "jobs (id, title, status, profiles_clients (company_name, first_name, last_name, email)), "
             "profiles_candidate (first_name, last_name, email, location, designation, github_profile, vetted_score)"
         )\
