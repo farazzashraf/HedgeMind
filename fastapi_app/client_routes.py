@@ -956,7 +956,7 @@ async def respond_to_offer_endpoint(match_id: str, payload: OfferResponseRequest
     try:
         response_status = payload.response # 'accepted' or 'declined'
         
-        # 1. Fetch deep info for notifications
+        # 1. Fetch current data to see WHAT the candidate is responding to
         match_query = db.client.from_("job_candidates").select(
             "*, jobs(title, profiles_clients(email, first_name, company_name)), profiles_candidate(first_name, last_name, email)"
         ).eq("id", match_id).single().execute()
@@ -965,36 +965,56 @@ async def respond_to_offer_endpoint(match_id: str, payload: OfferResponseRequest
             raise HTTPException(status_code=404, detail="Match not found")
         
         m_data = match_query.data
+        client_action = m_data.get("client_action") # 'interview_requested' or 'direct_hire'
         cand_name = f"{m_data.get('profiles_candidate', {}).get('first_name', '')} {m_data.get('profiles_candidate', {}).get('last_name', '')}".strip()
         job_title = m_data.get("jobs", {}).get("title", "Project")
 
-        # 2. Update Database
-        # We update hire_status to match the response so Admin/Client see it clearly
+        # 2. Determine NEW statuses based on the specific action
+        new_hire_status = response_status # 'accepted' or 'declined'
+        new_dev_status = m_data.get("developer_status")
+
+        if response_status == "accepted":
+            if client_action == "direct_hire":
+                # Finalizing a hire
+                new_dev_status = "hired"
+                new_hire_status = "hired"
+            else:
+                # Confirming an interview - KEEP status as interview_scheduled
+                new_dev_status = "interview_scheduled"
+                new_hire_status = "accepted"
+        else:
+            # Candidate declined the invitation or offer
+            new_dev_status = "rejected"
+            new_hire_status = "declined"
+
+        # 3. Update Database
         db.client.from_("job_candidates").update({
             "candidate_response": response_status,
             "candidate_response_at": "now()",
-            "hire_status": "accepted" if response_status == "accepted" else "declined",
+            "developer_status": new_dev_status,
+            "hire_status": new_hire_status,
             "updated_at": "now()"
         }).eq("id", match_id).execute()
         
-        # 3. Notification Task
+        # 4. Notification Task
         def send_notifications():
             try:
                 client_info = m_data.get("jobs", {}).get("profiles_clients", {})
                 if isinstance(client_info, list): client_info = client_info[0]
-                
                 client_email = client_info.get("email")
                 
+                action_label = "Job Offer" if client_action == "direct_hire" else "Interview Invitation"
+
                 # Email to Client
                 if client_email:
-                    subject = f"✅ Interview {response_status.capitalize()}: {cand_name}"
-                    html = f"<h3>Good News!</h3><p><strong>{cand_name}</strong> has <strong>{response_status}</strong> your interview request for <strong>{job_title}</strong>.</p><p>Check your dashboard to coordinate next steps.</p>"
+                    subject = f"✅ {action_label} {response_status.capitalize()}: {cand_name}"
+                    html = f"<h3>Status Update</h3><p><strong>{cand_name}</strong> has <strong>{response_status}</strong> your {action_label} for <strong>{job_title}</strong>.</p>"
                     email_service._send_email(client_email, subject, html, html)
 
                 # Email to Admin
                 admin_email = getattr(email_service, 'admin_email', 'admin@vetrics.io')
-                admin_subject = f"📢 Admin Alert: Candidate {response_status.capitalize()} Interview"
-                admin_html = f"<p>Candidate <strong>{cand_name}</strong> has <strong>{response_status}</strong> the interview for <strong>{job_title}</strong> (Client: {client_info.get('company_name')}).</p>"
+                admin_subject = f"📢 Admin Alert: {action_label} {response_status.capitalize()}"
+                admin_html = f"<p>Candidate <strong>{cand_name}</strong> has <strong>{response_status}</strong> the {action_label} for <strong>{job_title}</strong>.</p>"
                 email_service._send_email(admin_email, admin_subject, admin_html, admin_html)
 
             except Exception as e:
