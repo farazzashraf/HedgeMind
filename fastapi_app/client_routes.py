@@ -868,24 +868,68 @@ async def revoke_github_auth(request: GitHubRevokeRequest):
 # ============================================================================
 
 @router.post("/match/{match_id}/schedule-interview")
-async def schedule_interview_endpoint(match_id: str, payload: ScheduleInterviewRequest):
+async def schedule_interview_endpoint(match_id: str, payload: ScheduleInterviewRequest, background_tasks: BackgroundTasks):
     """Client schedules an interview with a candidate"""
     db = SupabaseClient()
     try:
-        # Update the candidate's status to reflect the scheduled interview
+        # Fetch match info for emails
+        match_query = db.client.from_("job_candidates").select(
+            "*, jobs(title, profiles_clients(first_name, company_name)), profiles_candidate(email, first_name)"
+        ).eq("id", match_id).single().execute()
+        
+        if not match_query.data:
+            raise HTTPException(status_code=404, detail="Match not found")
+        
+        m_data = match_query.data
+        
+        # 1. Update the database with the new status, time, and notes
         db.client.from_("job_candidates").update({
             "developer_status": "interview_scheduled",
+            "client_action": "interview_requested",
+            "hire_status": "interview_scheduled",
+            "interview_scheduled_at": payload.interview_date,
+            "interview_notes": payload.notes,
             "updated_at": "now()"
         }).eq("id", match_id).execute()
         
-        # NOTE: You can add an email_service.send_email() call here later
-        # to notify the candidate about the interview date (payload.interview_date)
+        # 2. Setup Background Email Task
+        def send_interview_emails():
+            try:
+                cand_email = m_data.get("profiles_candidate", {}).get("email")
+                cand_name = m_data.get("profiles_candidate", {}).get("first_name") or "Developer"
+                job_title = m_data.get("jobs", {}).get("title", "a project")
+                client_prof = m_data.get("jobs", {}).get("profiles_clients", {})
+                
+                # Handle potential list if one-to-many relationship
+                if isinstance(client_prof, list) and len(client_prof) > 0:
+                    client_prof = client_prof[0]
+                    
+                client_name = client_prof.get("company_name") or client_prof.get("first_name") or "A Client"
+                
+                # Candidate Email
+                cand_subject = f"📅 Interview Scheduled: {job_title}"
+                cand_plain = f"Hi {cand_name},\n\n{client_name} has scheduled an interview for the project '{job_title}'.\n\nDate/Time: {payload.interview_date}\nNotes: {payload.notes or 'None'}\n\nPlease check your dashboard to prepare.\n\nBest,\nVetrics Team"
+                cand_html = f"<p>Hi {cand_name},</p><p><strong>{client_name}</strong> has scheduled an interview for the project '<strong>{job_title}</strong>'.</p><p><strong>Date/Time:</strong> {payload.interview_date}<br/><strong>Notes:</strong> {payload.notes or 'None'}</p><p><a href='{email_service.frontend_url}/dashboard/developer/auto-matches'>View Details in Dashboard</a></p>"
+                
+                if cand_email:
+                    email_service._send_email(cand_email, cand_subject, cand_plain, cand_html)
+                    
+                # Admin Email
+                admin_to = getattr(email_service, 'admin_email', 'admin@vetrics.io')
+                if admin_to:
+                    admin_subject = f"📅 Interview Scheduled for {job_title}"
+                    admin_plain = f"Admin,\n\n{client_name} scheduled an interview with {cand_email} for '{job_title}'.\n\nDate: {payload.interview_date}\nNotes: {payload.notes or 'None'}\n\nBest,\nVetrics"
+                    email_service._send_email(admin_to, admin_subject, admin_plain)
+            except Exception as email_err:
+                logger.error(f"Failed to send interview emails: {email_err}")
+
+        # Dispatch emails asynchronously
+        background_tasks.add_task(send_interview_emails)
         
         return {"status": "success", "message": "Interview scheduled"}
     except Exception as e:
         logger.error(f"Failed to schedule interview: {e}")
         raise HTTPException(status_code=500, detail=str(e))
-
 
 @router.post("/match/{match_id}/direct-hire")
 async def direct_hire_endpoint(match_id: str):
