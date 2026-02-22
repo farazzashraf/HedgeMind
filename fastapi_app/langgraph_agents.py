@@ -183,7 +183,7 @@ class LangGraphAgents:
         self.ollama_url = os.getenv("OLLAMA_URL", "http://localhost:11434/v1")
 
         # Determine initial provider based on available keys
-        self.provider_order = ["openrouter", "groq", "deepinfra", "ollama"]
+        self.provider_order = ["openrouter", "groq", "ollama"]
         self.provider = "ollama" # Default fallback
         
         if self.openrouter_key:
@@ -201,19 +201,19 @@ class LangGraphAgents:
     def _init_llm_clients(self):
         # Configuration per provider
         if self.provider == "openrouter":
-            self.model = "meta-llama/llama-3.3-70b-instruct:free"
-            self.reasoning_model = "tngtech/deepseek-r1t2-chimera:free"
-            self.supported_model = "tngtech/tng-r1t-chimera:free"
+            self.model = "openai/gpt-oss-120b:free"
+            self.reasoning_model = "deepseek/deepseek-r1-0528:free"
+            self.supported_model = "stepfun/step-3.5-flash:free"
             self.fallback_model = "mistralai/mistral-small-3.1-24b-instruct:free"
             base_url = "https://openrouter.ai/api/v1"
             api_key = self.openrouter_key
-        elif self.provider == "groq":
-            self.model = "llama-3.3-70b-versatile"
-            self.reasoning_model = "openai/gpt-oss-120b"
-            self.supported_model = "openai/gpt-oss-120b"
-            self.fallback_model = "llama-3.3-70b-versatile"
-            base_url = "https://api.groq.com/openai/v1"
-            api_key = self.groq_key
+        # elif self.provider == "groq":
+        #     self.model = "llama-3.3-70b-versatile"
+        #     self.reasoning_model = "openai/gpt-oss-120b"
+        #     self.supported_model = "openai/gpt-oss-120b"
+        #     self.fallback_model = "llama-3.3-70b-versatile"
+        #     base_url = "https://api.groq.com/openai/v1"
+        #     api_key = self.groq_key
         # elif self.provider == "deepinfra":
         #     self.model = "deepseek-ai/DeepSeek-V3.2"
         #     self.reasoning_model = "deepseek-ai/DeepSeek-R1-0528"
@@ -221,13 +221,13 @@ class LangGraphAgents:
         #     self.fallback_model = "openai/gpt-oss-120b"
         #     base_url = "https://api.deepinfra.com/v1/openai"
         #     api_key = self.deepinfra_key
-        else:
-            self.model = "MFDoom/deepseek-r1-tool-calling"
-            self.reasoning_model = "deepseek-r1"
-            self.supported_model = "MFDoom/deepseek-r1-tool-calling"
-            self.fallback_model = "MFDoom/deepseek-r1-tool-calling"
-            base_url = self.ollama_url
-            api_key = "ollama"
+        # else:
+        #     self.model = "MFDoom/deepseek-r1-tool-calling"
+        #     self.reasoning_model = "deepseek-r1"
+        #     self.supported_model = "MFDoom/deepseek-r1-tool-calling"
+        #     self.fallback_model = "MFDoom/deepseek-r1-tool-calling"
+        #     base_url = self.ollama_url
+        #     api_key = "ollama"
 
         self.llm_primary = ChatOpenAI(model=self.model, api_key=api_key, base_url=base_url, temperature=0.1, max_tokens=4096, streaming=False, model_kwargs={"stream": False})
         self.llm_reasoning = ChatOpenAI(model=self.reasoning_model, api_key=api_key, base_url=base_url, temperature=0.2, max_tokens=4096, streaming=False, model_kwargs={"stream": False})

@@ -85,6 +85,13 @@ def get_synthesis_agent():
 #     if not _reasoning_agent: _reasoning_agent = ReasoningAgent()
 #     return _reasoning_agent
 
+class ScheduleInterviewRequest(BaseModel):
+    interview_date: str
+    notes: Optional[str] = None
+
+class OfferResponseRequest(BaseModel):
+    response: str
+
 class ProjectMatchRequest(BaseModel):
     description: str
     title: Optional[str] = None
@@ -264,6 +271,28 @@ async def get_pending_matches():
         return response.data
     except Exception as e:
         logger.error(f"Error fetching pending matches: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/matches/all")
+async def get_all_matches():
+    """
+    Fetch ALL matches regardless of their status (for Admin Dashboard).
+    Uses Backend Service Key to bypass RLS.
+    """
+    db = SupabaseClient()
+    try:
+        # 🚨 ADDED is_viewed_by_client AND client_reviewed_at TO THE SELECT QUERY 🚨
+        response = db.client.from_("job_candidates").select(
+            "id, job_id, candidate_id, ai_match_score, match_reasoning, ai_matched_at, developer_status, admin_approved, is_viewed_by_client, client_reviewed_at, "
+            "jobs (id, title, status, profiles_clients (company_name, first_name, last_name, email)), "
+            "profiles_candidate (first_name, last_name, email, location, designation, github_profile, vetted_score)"
+        )\
+        .order("ai_matched_at", desc=True)\
+        .execute()
+        
+        return response.data
+    except Exception as e:
+        logger.error(f"Error fetching all matches: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/jobs/{job_id}/auto-match")
@@ -833,3 +862,62 @@ async def revoke_github_auth(request: GitHubRevokeRequest):
             "revoked": False,
             "error": str(e)
         }
+
+# ============================================================================
+# HIRING WORKFLOW ENDPOINTS
+# ============================================================================
+
+@router.post("/match/{match_id}/schedule-interview")
+async def schedule_interview_endpoint(match_id: str, payload: ScheduleInterviewRequest):
+    """Client schedules an interview with a candidate"""
+    db = SupabaseClient()
+    try:
+        # Update the candidate's status to reflect the scheduled interview
+        db.client.from_("job_candidates").update({
+            "developer_status": "interview_scheduled",
+            "updated_at": "now()"
+        }).eq("id", match_id).execute()
+        
+        # NOTE: You can add an email_service.send_email() call here later
+        # to notify the candidate about the interview date (payload.interview_date)
+        
+        return {"status": "success", "message": "Interview scheduled"}
+    except Exception as e:
+        logger.error(f"Failed to schedule interview: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/match/{match_id}/direct-hire")
+async def direct_hire_endpoint(match_id: str):
+    """Client sends a direct hire offer to a candidate"""
+    db = SupabaseClient()
+    try:
+        # Update the status to show an offer was sent
+        db.client.from_("job_candidates").update({
+            "developer_status": "offer_sent",
+            "updated_at": "now()"
+        }).eq("id", match_id).execute()
+        
+        return {"status": "success", "message": "Offer sent"}
+    except Exception as e:
+        logger.error(f"Failed to send direct hire offer: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/offer/{match_id}/respond")
+async def respond_to_offer_endpoint(match_id: str, payload: OfferResponseRequest):
+    """Developer accepts or declines an interview/hire offer"""
+    db = SupabaseClient()
+    try:
+        # payload.response will be either 'accepted' or 'declined' from frontend
+        new_status = "hired" if payload.response == "accepted" else "rejected"
+        
+        db.client.from_("job_candidates").update({
+            "developer_status": new_status,
+            "updated_at": "now()"
+        }).eq("id", match_id).execute()
+        
+        return {"status": "success", "message": f"Offer {payload.response}"}
+    except Exception as e:
+        logger.error(f"Failed to respond to offer: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
