@@ -602,26 +602,34 @@ async def get_candidate_matches(candidate_id: str):
     Bypasses RLS to ensure data is returned even if frontend policies are strict.
     """
     db = SupabaseClient()
-    try:
-        # Join job_candidates with jobs table to get details
-        # Filters: 
-        # 1. Match score >= 70
-        # 2. Job is OPEN and NOT DELETED
-        # 3. Optional: Check if admin_approved is True (if you want admin oversight before showing devs)
-        response = db.client.from_("job_candidates").select(
-            "ai_match_score, match_reasoning, jobs!inner(*)"
-        )\
-        .eq("candidate_id", candidate_id)\
-        .gte("ai_match_score", 70)\
-        .eq("jobs.status", "open")\
-        .eq("jobs.is_deleted", False)\
-        .order("ai_match_score", desc=True)\
-        .execute()
-        
-        return response.data
-    except Exception as e:
-        logger.error(f"Error fetching candidate matches: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    max_retries = 3
+    import time
+    
+    for attempt in range(max_retries):
+        try:
+            # Join job_candidates with jobs table to get details
+            # Filters: 
+            # 1. Match score >= 70
+            # 2. Job is OPEN and NOT DELETED
+            # 3. Optional: Check if admin_approved is True (if you want admin oversight before showing devs)
+            response = db.client.from_("job_candidates").select(
+                "ai_match_score, match_reasoning, jobs!inner(*)"
+            )\
+            .eq("candidate_id", candidate_id)\
+            .gte("ai_match_score", 70)\
+            .eq("jobs.status", "open")\
+            .eq("jobs.is_deleted", False)\
+            .order("ai_match_score", desc=True)\
+            .execute()
+            
+            return response.data
+        except Exception as e:
+            if attempt < max_retries - 1:
+                logger.warning(f"Error fetching candidate matches (attempt {attempt+1}/{max_retries}): {e}. Retrying in {2**attempt}s...")
+                time.sleep(2 ** attempt)
+            else:
+                logger.error(f"Error fetching candidate matches after {max_retries} attempts: {e}")
+                raise HTTPException(status_code=500, detail=f"Failed after {max_retries} attempts: {str(e)}")
     
 @router.post("/candidate/{candidate_id}/ask")
 async def candidate_qa_endpoint(candidate_id: str, payload: Dict[str, Any]):
