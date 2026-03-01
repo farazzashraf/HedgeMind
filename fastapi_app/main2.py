@@ -25,6 +25,7 @@ import api.data_pipeline
 from api.data_pipeline import count_tokens, MAX_EMBEDDING_TOKENS, DatabaseManager
 from api.config import configs
 from client_routes import router as client_router, matching_router
+from chat_routes import router as chat_ws_router
 from pydantic import BaseModel, Field
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
@@ -112,6 +113,7 @@ app = FastAPI(
 
 app.include_router(client_router)
 app.include_router(matching_router)
+app.include_router(chat_ws_router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
