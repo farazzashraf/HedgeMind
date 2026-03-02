@@ -941,19 +941,49 @@ async def schedule_interview_endpoint(match_id: str, payload: ScheduleInterviewR
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/match/{match_id}/direct-hire")
-async def direct_hire_endpoint(match_id: str):
-    """Client sends a direct hire offer to a candidate"""
+async def direct_hire_endpoint(match_id: str, background_tasks: BackgroundTasks):
+    """Client sends a direct hire offer to a candidate. This sends an offer that the candidate must accept."""
     db = SupabaseClient()
     try:
-        # Update the status to show an offer was sent
+        # 1. Fetch match and job info
+        match_query = db.client.from_("job_candidates").select(
+            "*, jobs(id, title, profiles_clients(company_name, first_name)), profiles_candidate(email, first_name)"
+        ).eq("id", match_id).single().execute()
+        
+        if not match_query.data:
+            raise HTTPException(status_code=404, detail="Match not found")
+            
+        m_data = match_query.data
+        
+        # 2. Update candidate status to 'offer_made'
         db.client.from_("job_candidates").update({
-            "developer_status": "offer_sent",
+            "developer_status": "offer_made",
+            "hire_status": "offer_made",
+            "client_action": "direct_hire",
+            "client_action_at": "now()",
             "updated_at": "now()"
         }).eq("id", match_id).execute()
         
-        return {"status": "success", "message": "Offer sent"}
+        # 3. Trigger Notifications
+        def _send_offer_emails():
+            try:
+                cand_email = m_data.get("profiles_candidate", {}).get("email")
+                cand_name = m_data.get("profiles_candidate", {}).get("first_name") or "Developer"
+                job_title = m_data.get("jobs", {}).get("title", "Project")
+                client_info = m_data.get("jobs", {}).get("profiles_clients", {})
+                if isinstance(client_info, list): client_info = client_info[0]
+                client_name = client_info.get("company_name") or client_info.get("first_name") or "A Client"
+                
+                if cand_email:
+                    email_service.send_offer_notification(cand_email, cand_name, job_title, client_name)
+            except Exception as e:
+                logger.error(f"Failed to send offer emails: {e}")
+
+        background_tasks.add_task(_send_offer_emails)
+        
+        return {"status": "success", "message": "Hire offer sent to candidate"}
     except Exception as e:
-        logger.error(f"Failed to send direct hire offer: {e}")
+        logger.error(f"Failed to finalize hire: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -966,7 +996,7 @@ async def respond_to_offer_endpoint(match_id: str, payload: OfferResponseRequest
         
         # 1. Fetch current data to see WHAT the candidate is responding to
         match_query = db.client.from_("job_candidates").select(
-            "*, jobs(title, profiles_clients(email, first_name, company_name)), profiles_candidate(first_name, last_name, email)"
+            "*, jobs(id, title, profiles_clients(email, first_name, company_name)), profiles_candidate(first_name, last_name, email)"
         ).eq("id", match_id).single().execute()
         
         if not match_query.data:
@@ -1003,6 +1033,15 @@ async def respond_to_offer_endpoint(match_id: str, payload: OfferResponseRequest
             "hire_status": new_hire_status,
             "updated_at": "now()"
         }).eq("id", match_id).execute()
+
+        # 3.5 Finalize Job if accepted direct hire
+        if response_status == "accepted" and client_action == "direct_hire":
+            job_id = m_data.get("jobs", {}).get("id")
+            if job_id:
+                db.client.from_("jobs").update({
+                    "status": "closed",
+                    "updated_at": "now()"
+                }).eq("id", job_id).execute()
         
         # 4. Notification Task
         def send_notifications():
