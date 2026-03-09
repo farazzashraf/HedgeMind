@@ -22,7 +22,7 @@ def test_full_pipeline():
     print("="*80)
     
     # Configure Embedder to use Google (as requested by user)
-    os.environ["DEEPWIKI_EMBEDDER_TYPE"] = "google"
+    os.environ["DEEPWIKI_EMBEDDER_TYPE"] = "ollama"
     
     # 1. Initialize Components
     try:
