@@ -31,27 +31,27 @@ class AgenticSQLAgent:
     
     def __init__(self):
         """Initialize with LLM client"""
-        if os.getenv("OPENROUTER_API_KEY"):
-            logger.info("🔍 AgenticSQLAgent: Using OpenRouter")
-            self.client = AsyncOpenAI(
-                api_key=os.getenv("OPENROUTER_API_KEY"),
-                base_url="https://openrouter.ai/api/v1"
-            )
-            self.model = "openai/gpt-oss-120b:free"
-        elif os.getenv("GROQ_API_KEY"):
+        # if os.getenv("OPENROUTER_API_KEY"):
+        #     logger.info("🔍 AgenticSQLAgent: Using OpenRouter")
+        #     self.client = AsyncOpenAI(
+        #         api_key=os.getenv("OPENROUTER_API_KEY"),
+        #         base_url="https://openrouter.ai/api/v1"
+        #     )
+        #     self.model = "openai/gpt-oss-120b:free"
+        if os.getenv("GROQ_API_KEY"):
             logger.info("🔍 AgenticSQLAgent: Using Groq")
             self.client = AsyncOpenAI(
                 api_key=os.getenv("GROQ_API_KEY"),
                 base_url="https://api.groq.com/openai/v1"
             )
             self.model = "llama-3.3-70b-versatile"
-        else:
-            logger.info("🔍 AgenticSQLAgent: Using Local Ollama")
-            self.client = AsyncOpenAI(
-                api_key="ollama",
-                base_url="http://localhost:11434/v1"
-            )
-            self.model = "llama3.2"
+        # else:
+        #     logger.info("🔍 AgenticSQLAgent: Using Local Ollama")
+        #     self.client = AsyncOpenAI(
+        #         api_key="ollama",
+        #         base_url="http://localhost:11434/v1"
+        #     )
+        #     self.model = "llama3.2"
         
         # Import database client
         try:
@@ -131,6 +131,7 @@ COLUMNS:
 - supervision_level (ENUM) - How much guidance needed
 - portfolio_quality (ENUM) - Quality of their portfolio/projects
 - estimated_hourly_rate (NUMERIC)
+- is_available (BOOLEAN) - Whether the candidate is currently open to new work
 - tech_stack (TEXT[]) - Array of technologies (e.g., ["Python", "FastAPI", "PostgreSQL"])
 - frameworks (TEXT[]) - Array of frameworks
 - domains (TEXT[]) - Array of experience domains
@@ -278,6 +279,10 @@ REMEMBER: ALWAYS include case variations and synonyms in tech_stack_terms and do
                                 "type": "integer",
                                 "description": "Minimum vetted score (0-100). Typical ranges: Junior=50-60, Mid=60-75, Senior=75-85, Expert=85+"
                             },
+                            "employment_type": {
+                                "type": "string",
+                                "description": "Filter for 'contract' or 'full_time' if the client specifies a preference."
+                            },
                             "tech_stack_terms": {
                                 "type": "array",
                                 "items": {"type": "string"},
@@ -301,6 +306,14 @@ REMEMBER: ALWAYS include case variations and synonyms in tech_stack_terms and do
                             "limit": {
                                 "type": "integer",
                                 "description": "Maximum results to return (default: 100)"
+                            },
+                            "max_hourly_rate": {
+                                "type": "number",
+                                "description": "Maximum hourly rate allowed for this project."
+                            },
+                            "must_be_available": {
+                                "type": "boolean",
+                                "description": "If true, only return candidates who are currently available (is_available=true)"
                             },
                             "reasoning": {
                                 "type": "string",
@@ -429,6 +442,15 @@ REMEMBER: ALWAYS include case variations and synonyms in tech_stack_terms and do
             tech_terms = filters.get("tech_stack_terms", [])
             if tech_terms:
                 query = query.overlaps('tech_stack', tech_terms)
+            
+            # Dealbreaker Filters (New)
+            max_rate = filters.get("max_hourly_rate")
+            if max_rate:
+                query = query.lte('estimated_hourly_rate', max_rate)
+            
+            must_available = filters.get("must_be_available")
+            if must_available:
+                query = query.eq('is_available', True)
             
             # Domain filter
             domain_terms = filters.get("domain_terms", [])

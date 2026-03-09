@@ -1024,9 +1024,9 @@ class VectorSearch:
             if e_type == 'openai':
                 if os.getenv("OPENAI_API_KEY"):
                     pass 
-                elif os.getenv("GOOGLE_API_KEY"):
-                    logger.warning("⚠️ OPENAI_API_KEY not found. Falling back to 'google' embeddings.")
-                    e_type = 'google'
+                # elif os.getenv("GOOGLE_API_KEY"):
+                #     logger.warning("⚠️ OPENAI_API_KEY not found. Falling back to 'google' embeddings.")
+                #     e_type = 'google'
                 else:
                     logger.warning("⚠️ No Cloud API Keys found. Falling back to local 'ollama' embeddings.")
                     e_type = 'ollama'

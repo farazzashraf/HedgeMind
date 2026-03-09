@@ -26,6 +26,7 @@ from api.data_pipeline import count_tokens, MAX_EMBEDDING_TOKENS, DatabaseManage
 from api.config import configs
 from client_routes import router as client_router, matching_router
 from chat_routes import router as chat_ws_router
+from developer_routes import router as developer_router
 from pydantic import BaseModel, Field
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
@@ -114,6 +115,7 @@ app = FastAPI(
 app.include_router(client_router)
 app.include_router(matching_router)
 app.include_router(chat_ws_router)
+app.include_router(developer_router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
@@ -208,7 +210,7 @@ async def run_assessment(assessment_id: str, repo_urls: List[str], candidate_id:
                 db.prepare_database,
                 repo_url_or_path=repo_url,
                 repo_type="github",
-                embedder_type="google",
+                embedder_type="ollama",
                 candidate_id=candidate_id,
                 project_id=project_id,
                 store_to_qdrant=True, 

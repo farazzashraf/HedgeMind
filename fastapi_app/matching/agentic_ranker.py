@@ -28,27 +28,27 @@ class AgenticRanker:
     
     def __init__(self):
         # Prefer reasoning models
-        if os.getenv("OPENROUTER_API_KEY"):
-            logger.info("🤖 AgenticRanker: Using DeepSeek R1")
-            self.client = AsyncOpenAI(
-                api_key=os.getenv("OPENROUTER_API_KEY"),
-                base_url="https://openrouter.ai/api/v1"
-            )
-            self.model = "openai/gpt-oss-120b:free"
-        elif os.getenv("GROQ_API_KEY"):
+        # if os.getenv("OPENROUTER_API_KEY"):
+        #     logger.info("🤖 AgenticRanker: Using DeepSeek R1")
+        #     self.client = AsyncOpenAI(
+        #         api_key=os.getenv("OPENROUTER_API_KEY"),
+        #         base_url="https://openrouter.ai/api/v1"
+        #     )
+        #     self.model = "openai/gpt-oss-120b:free"
+        if os.getenv("GROQ_API_KEY"):
             logger.info("🤖 AgenticRanker: Using Groq Llama 3.3")
             self.client = AsyncOpenAI(
                 api_key=os.getenv("GROQ_API_KEY"),
                 base_url="https://api.groq.com/openai/v1"
             )
             self.model = "llama-3.3-70b-versatile"
-        else:
-            logger.info("🤖 AgenticRanker: Using Local Ollama")
-            self.client = AsyncOpenAI(
-                api_key="ollama",
-                base_url="http://localhost:11434/v1"
-            )
-            self.model = "deepseek-r1"
+        # else:
+        #     logger.info("🤖 AgenticRanker: Using Local Ollama")
+        #     self.client = AsyncOpenAI(
+        #         api_key="ollama",
+        #         base_url="http://localhost:11434/v1"
+        #     )
+        #     self.model = "deepseek-r1"
         
         # Initialize vector search for tool calling
         try:
@@ -85,7 +85,8 @@ class AgenticRanker:
                 "tech_stack": c.tech_stack[:8],
                 "vetted_score": c.vetted_score,
                 "rrf_score": round(c.rrf_score, 4),
-                "domains": c.domains[:5]
+                "domains": c.domains[:5],
+                "hourly_rate": c.estimated_hourly_rate, # ✅ ADDED
             })
         
         # System prompt
@@ -116,7 +117,7 @@ PROTOCOL:
 1. Review candidates (tech_stack, scores, RRF)
 2. Identify promising ones (skills + high scores)
 3. Search portfolios to verify claims
-4. Compare top contenders
+4. Compare top contenders (Factor in their hourly_rate vs the project budget) # ✅ ADDED
 5. Finalize ranking
 
 BUDGET: Max {max_searches} searches

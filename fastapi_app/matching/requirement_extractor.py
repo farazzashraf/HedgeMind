@@ -48,27 +48,27 @@ class RequirementExtractor:
     
     def __init__(self):
         # Use fast model for extraction
-        if os.getenv("OPENROUTER_API_KEY"):
-            logger.info("📋 RequirementExtractor: Using OpenRouter")
-            self.client = AsyncOpenAI(
-                api_key=os.getenv("OPENROUTER_API_KEY"),
-                base_url="https://openrouter.ai/api/v1"
-            )
-            self.model = "openai/gpt-oss-120b:free"
-        elif os.getenv("GROQ_API_KEY"):
+        # if os.getenv("OPENROUTER_API_KEY"):
+        #     logger.info("📋 RequirementExtractor: Using OpenRouter")
+        #     self.client = AsyncOpenAI(
+        #         api_key=os.getenv("OPENROUTER_API_KEY"),
+        #         base_url="https://openrouter.ai/api/v1"
+        #     )
+        #     self.model = "openai/gpt-oss-120b:free"
+        if os.getenv("GROQ_API_KEY"):
             logger.info("📋 RequirementExtractor: Using Groq")
             self.client = AsyncOpenAI(
                 api_key=os.getenv("GROQ_API_KEY"),
                 base_url="https://api.groq.com/openai/v1"
             )
             self.model = "openai/gpt-oss-120b"
-        else:
-            logger.info("📋 RequirementExtractor: Using Local Ollama")
-            self.client = AsyncOpenAI(
-                api_key="ollama",
-                base_url="http://localhost:11434/v1"
-            )
-            self.model = "llama3.2"
+        # else:
+        #     logger.info("📋 RequirementExtractor: Using Local Ollama")
+        #     self.client = AsyncOpenAI(
+        #         api_key="ollama",
+        #         base_url="http://localhost:11434/v1"
+        #     )
+        #     self.model = "llama3.2"
     
     async def extract(
         self,

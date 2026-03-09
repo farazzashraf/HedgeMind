@@ -23,26 +23,26 @@ class SynthesisAgent:
         self.clients = []
         
         # # 1. GROQ
-        # if os.getenv("GROQ_API_KEY"):
-        #     self.clients.append({
-        #         "name": "Groq (Llama-3.3)",
-        #         "client": AsyncOpenAI(
-        #             api_key=os.getenv("GROQ_API_KEY"), 
-        #             base_url="https://api.groq.com/openai/v1"
-        #         ),
-        #         "model": "llama-3.3-70b-versatile"
-        #     })
+        if os.getenv("GROQ_API_KEY"):
+            self.clients.append({
+                "name": "Groq (Llama-3.3)",
+                "client": AsyncOpenAI(
+                    api_key=os.getenv("GROQ_API_KEY"), 
+                    base_url="https://api.groq.com/openai/v1"
+                ),
+                "model": "llama-3.3-70b-versatile"
+            })
 
         # 2. OPENROUTER
-        if os.getenv("OPENROUTER_API_KEY"):
-            self.clients.append({
-                "name": "OpenRouter (GPT-OSS)",
-                "client": AsyncOpenAI(
-                    api_key=os.getenv("OPENROUTER_API_KEY"), 
-                    base_url="https://openrouter.ai/api/v1"
-                ),
-                "model": "openai/gpt-oss-120b:free"
-            })
+        # if os.getenv("OPENROUTER_API_KEY"):
+        #     self.clients.append({
+        #         "name": "OpenRouter (GPT-OSS)",
+        #         "client": AsyncOpenAI(
+        #             api_key=os.getenv("OPENROUTER_API_KEY"), 
+        #             base_url="https://openrouter.ai/api/v1"
+        #         ),
+        #         "model": "openai/gpt-oss-120b:free"
+        #     })
             
         # 3. LOCAL OLLAMA - Consider using a model better at JSON
         # Alternative models that are better at structured output:

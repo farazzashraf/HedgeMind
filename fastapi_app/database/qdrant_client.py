@@ -1317,6 +1317,41 @@ class QdrantVectorDB:
 
         logger.info(f"Deleted all embeddings for candidate: {candidate_id}")
 
+    def update_candidate_metadata(self, candidate_id: str, metadata: Dict[str, Any]):
+        """
+        Update metadata (payload) for all points belonging to a candidate 
+        across all collections. Useful for syncing profile changes like 
+        hourly rate or availability.
+        """
+        collections = [
+            COLLECTION_BIOGRAPHY,
+            COLLECTION_BLUEPRINTS,
+            COLLECTION_EVIDENCE,
+            COLLECTION_REPORTS,
+            COLLECTION_SKILLS,
+            COLLECTION_REPO_DOCUMENTS,
+            COLLECTION_UNIFIED
+        ]
+
+        for collection in collections:
+            try:
+                self.client.set_payload(
+                    collection_name=collection,
+                    payload=metadata,
+                    points=models.Filter(
+                        must=[
+                            models.FieldCondition(
+                                key="candidate_id",
+                                match=models.MatchValue(value=candidate_id)
+                            )
+                        ]
+                    )
+                )
+            except Exception as e:
+                logger.error(f"Failed to update metadata in {collection}: {e}")
+        
+        logger.info(f"Updated metadata for candidate: {candidate_id} in all collections")
+
     def get_collection_stats(self) -> Dict[str, Any]:
         """Get statistics for all collections"""
         stats = {}
@@ -1371,7 +1406,7 @@ class SemanticSearch:
         if self._embedder is None:
             try:
                 from api.tools.embedder import get_embedder
-                self._embedder = get_embedder(embedder_type="google")
+                self._embedder = get_embedder(embedder_type="ollama")
             except ImportError:
                 raise ImportError(
                     "Embedder not available - install api.tools.embedder")
@@ -1379,7 +1414,9 @@ class SemanticSearch:
 
     def _get_embedding(self, text: str, task_type: str = "SEMANTIC_SIMILARITY") -> List[float]:
         """Get embedding for text"""
-        result = self.embedder(text, model_kwargs={"task_type": task_type})
+        # result = self.embedder(text, model_kwargs={"task_type": task_type})
+        prefixed_text = f"{task_type}: {text}"
+        result = self.embedder(prefixed_text)
         if hasattr(result, 'data'):
             return result.data[0].embedding if hasattr(result.data[0], 'embedding') else list(result.data)
         return result
@@ -1392,7 +1429,9 @@ class SemanticSearch:
         min_vetted_score: int = None,
         tech_stack: List[str] = None,
         domains: List[str] = None,
-        task_type: str = "SEMANTIC_SIMILARITY"
+        # task_type: str = "SEMANTIC_SIMILARITY"
+        task_type: str = "search_query"
+
     ) -> List[Dict[str, Any]]:
         """
         Find candidates similar to a text query (job description, skill requirements, etc.)
@@ -1429,7 +1468,9 @@ class SemanticSearch:
         candidate_id: str = None,
         project_id: str = None,
         file_type: str = None,
-        task_type: str = "RETRIEVAL_QUERY"
+        # task_type: str = "RETRIEVAL_QUERY"
+        task_type: str = "search_query"
+
     ) -> List[Dict[str, Any]]:
         """
         Find similar code snippets across all repositories
@@ -1467,7 +1508,9 @@ class SemanticSearch:
         complexity: str = None,
         min_vetted_score: int = 60,
         limit: int = 20,
-        task_type: str = "SEMANTIC_SIMILARITY"
+        # task_type: str = "SEMANTIC_SIMILARITY"
+        task_type: str = "search_query"
+
     ) -> List[Dict[str, Any]]:
         """
         Find candidates who can deliver a specific type of project

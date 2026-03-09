@@ -81,12 +81,12 @@ def count_tokens(text: str, embedder_type: str = None, is_ollama_embedder: bool 
         if embedder_type == 'ollama':
             # Ollama typically uses cl100k_base encoding
             encoding = tiktoken.get_encoding("cl100k_base")
-        elif embedder_type == 'google':
-            # Google uses similar tokenization to GPT models for rough estimation
-            encoding = tiktoken.get_encoding("cl100k_base")
-        else:  # OpenAI or default
-            # Use OpenAI embedding model encoding
-            encoding = tiktoken.encoding_for_model("text-embedding-3-small")
+        # elif embedder_type == 'google':
+        #     # Google uses similar tokenization to GPT models for rough estimation
+        #     encoding = tiktoken.get_encoding("cl100k_base")
+        # else:  # OpenAI or default
+        #     # Use OpenAI embedding model encoding
+        #     encoding = tiktoken.encoding_for_model("text-embedding-3-small")
             
 
         return len(encoding.encode(text))

@@ -55,7 +55,7 @@ class CandidateQnAAgent:
         if self._embedder is None:
             if get_embedder is None or get_embedder_type is None:
                 raise RuntimeError("Embedder not available")
-            e_type = get_embedder_type() or os.getenv("EMBEDDER_TYPE", "google")
+            e_type = get_embedder_type() or os.getenv("EMBEDDER_TYPE", "ollama")
             self._embedder = get_embedder(embedder_type=e_type)
             self._embedder_type = e_type
             logger.info(f"Embedder initialized: type={e_type}")
