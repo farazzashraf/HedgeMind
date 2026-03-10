@@ -41,7 +41,7 @@ class AgenticRanker:
                 api_key=os.getenv("GROQ_API_KEY"),
                 base_url="https://api.groq.com/openai/v1"
             )
-            self.model = "llama-3.3-70b-versatile"
+            self.model = "openai/gpt-oss-120b"
         # else:
         #     logger.info("🤖 AgenticRanker: Using Local Ollama")
         #     self.client = AsyncOpenAI(

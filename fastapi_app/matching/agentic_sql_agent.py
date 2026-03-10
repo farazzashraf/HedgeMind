@@ -44,7 +44,7 @@ class AgenticSQLAgent:
                 api_key=os.getenv("GROQ_API_KEY"),
                 base_url="https://api.groq.com/openai/v1"
             )
-            self.model = "llama-3.3-70b-versatile"
+            self.model = "openai/gpt-oss-120b"
         # else:
         #     logger.info("🔍 AgenticSQLAgent: Using Local Ollama")
         #     self.client = AsyncOpenAI(
@@ -131,6 +131,7 @@ COLUMNS:
 - supervision_level (ENUM) - How much guidance needed
 - portfolio_quality (ENUM) - Quality of their portfolio/projects
 - estimated_hourly_rate (NUMERIC)
+- employment_type (TEXT) - e.g., 'Freelance', 'Full-time', 'Contract', 'Part-time' 
 - is_available (BOOLEAN) - Whether the candidate is currently open to new work
 - tech_stack (TEXT[]) - Array of technologies (e.g., ["Python", "FastAPI", "PostgreSQL"])
 - frameworks (TEXT[]) - Array of frameworks
@@ -278,6 +279,10 @@ REMEMBER: ALWAYS include case variations and synonyms in tech_stack_terms and do
                             "min_vetted_score": {
                                 "type": "integer",
                                 "description": "Minimum vetted score (0-100). Typical ranges: Junior=50-60, Mid=60-75, Senior=75-85, Expert=85+"
+                            },
+                            "max_hourly_rate": {
+                                "type": "integer",
+                                "description": "Maximum hourly budget of the client (if specified in the job). Do not use if no budget is mentioned."
                             },
                             "employment_type": {
                                 "type": "string",
@@ -431,8 +436,20 @@ REMEMBER: ALWAYS include case variations and synonyms in tech_stack_terms and do
             if not self.db:
                 return {"candidates": [], "error": "Database not available"}
             
-            query = self.db.client.from_('candidates').select('*')
+            # query = self.db.client.from_('candidates').select('*')
+            # 🚀 BASE QUERY: Only grab available candidates!
+            query = self.db.client.from_('candidates').select('*').eq('is_available', True)
             
+            # 🚀 APPLY NEW STRICT FILTERS
+            max_rate = filters.get("max_hourly_rate")
+            if max_rate:
+                query = query.lte('estimated_hourly_rate', max_rate)
+
+            emp_type = filters.get("employment_type")
+            if emp_type:
+                # Use ilike for case-insensitive matching (e.g., matches "freelance" or "Freelance")
+                query = query.ilike('employment_type', f"%{emp_type}%")
+
             # Apply filters
             min_score = filters.get("min_vetted_score")
             if min_score:

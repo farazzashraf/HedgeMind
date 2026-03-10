@@ -263,8 +263,8 @@ async def get_pending_matches():
             "profiles_candidate (first_name, last_name, email, location, designation, github_profile, vetted_score)"
         )\
         .eq("developer_status", "pending_approval")\
+        .eq("is_job_deleted", False)\
         .eq("jobs.status", "open")\
-        .eq("jobs.is_deleted", False)\
         .order("ai_matched_at", desc=True)\
         .execute()
         
@@ -288,6 +288,7 @@ async def get_all_matches():
             "jobs (id, title, status, profiles_clients (company_name, first_name, last_name, email)), "
             "profiles_candidate (first_name, last_name, email, location, designation, github_profile, vetted_score)"
         )\
+        .eq("is_job_deleted", False)\
         .order("ai_matched_at", desc=True)\
         .execute()
         
@@ -595,11 +596,35 @@ async def match_jobs_batch_endpoint(payload: Dict[str, Any], background_tasks: B
             
     return {"scheduled": scheduled, "status": "triggered"}
 
+@matching_router.get("/candidate/{candidate_id}/applications")
+async def get_candidate_applications(candidate_id: str):
+    """
+    Fetch all active applications/matches for a candidate's 'My Jobs' page.
+    Filters out any records tied to deleted jobs using an inner join.
+    """
+    db = SupabaseClient()
+    try:
+        response = db.client.from_("job_candidates").select(
+            "id, candidate_id, ai_match_score, hire_status, client_action, client_action_at, "
+            "developer_status, interview_scheduled_at, candidate_response, updated_at, "
+            "jobs!inner(id, title, description, work_type, budget_range, created_at, required_skills, is_deleted, "
+            "profiles_clients(id, company_name, first_name, last_name))"
+        )\
+        .eq("candidate_id", candidate_id)\
+        .eq("jobs.is_deleted", False)\
+        .order("updated_at", desc=True)\
+        .execute()
+        
+        return response.data
+    except Exception as e:
+        logger.error(f"Error fetching candidate applications: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @matching_router.get("/candidate/{candidate_id}")
 async def get_candidate_matches(candidate_id: str):
     """
     Fetch auto-matches for a specific candidate.
-    Bypasses RLS to ensure data is returned even if frontend policies are strict.
+    Bypasses RLS to ensure data is returned securely and filters out deleted jobs.
     """
     db = SupabaseClient()
     max_retries = 3
@@ -607,29 +632,52 @@ async def get_candidate_matches(candidate_id: str):
     
     for attempt in range(max_retries):
         try:
-            # Join job_candidates with jobs table to get details
-            # Filters: 
-            # 1. Match score >= 70
-            # 2. Job is OPEN and NOT DELETED
-            # 3. Optional: Check if admin_approved is True (if you want admin oversight before showing devs)
+            # Join job_candidates with jobs and profiles_clients
+            # !inner forces the row to be dropped if the job is deleted
             response = db.client.from_("job_candidates").select(
-                "ai_match_score, match_reasoning, jobs!inner(*)"
+                "id, job_id, candidate_id, ai_match_score, match_reasoning, ai_matched_at, "
+                "developer_status, client_status, is_viewed_by_client, client_reviewed_at, "
+                "client_action, hire_status, interview_scheduled_at, candidate_response, "
+                "jobs!inner(*, profiles_clients(*))"
             )\
             .eq("candidate_id", candidate_id)\
-            .gte("ai_match_score", 70)\
-            .eq("jobs.status", "open")\
+            .eq("admin_approved", True)\
             .eq("jobs.is_deleted", False)\
-            .order("ai_match_score", desc=True)\
+            .order("ai_matched_at", desc=True)\
             .execute()
             
             return response.data
         except Exception as e:
             if attempt < max_retries - 1:
-                logger.warning(f"Error fetching candidate matches (attempt {attempt+1}/{max_retries}): {e}. Retrying in {2**attempt}s...")
+                logger.warning(f"Error fetching candidate matches (attempt {attempt+1}/{max_retries}): {e}. Retrying...")
                 time.sleep(2 ** attempt)
             else:
                 logger.error(f"Error fetching candidate matches after {max_retries} attempts: {e}")
                 raise HTTPException(status_code=500, detail=f"Failed after {max_retries} attempts: {str(e)}")
+
+@matching_router.get("/candidate/{candidate_id}/active-projects")
+async def get_candidate_active_projects(candidate_id: str):
+    """
+    Fetch active (hired) projects for a candidate.
+    Filters out any records tied to deleted jobs using an inner join.
+    """
+    db = SupabaseClient()
+    try:
+        response = db.client.from_("job_candidates").select(
+            "id, candidate_id, ai_match_score, hire_status, developer_status, updated_at, "
+            "jobs!inner(id, title, description, work_type, budget_range, is_deleted, "
+            "profiles_clients(id, company_name, first_name, last_name, location))"
+        )\
+        .eq("candidate_id", candidate_id)\
+        .eq("hire_status", "hired")\
+        .eq("jobs.is_deleted", False)\
+        .order("updated_at", desc=True)\
+        .execute()
+        
+        return response.data
+    except Exception as e:
+        logger.error(f"Error fetching active projects: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
     
 @router.post("/candidate/{candidate_id}/ask")
 async def candidate_qa_endpoint(candidate_id: str, payload: Dict[str, Any]):

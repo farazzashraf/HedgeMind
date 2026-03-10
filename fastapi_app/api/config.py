@@ -128,12 +128,12 @@ def load_generator_config():
             if provider_config.get("client_class") in CLIENT_CLASSES:
                 provider_config["model_client"] = CLIENT_CLASSES[provider_config["client_class"]]
             # Fall back to default mapping based on provider_id
-            elif provider_id in ["google", "openai", "openrouter", "ollama", "bedrock", "azure", "dashscope"]:
+            elif provider_id in ["ollama", "google", "openai", "openrouter", "bedrock", "azure", "dashscope"]:
                 default_map = {
+                    "ollama": OllamaClient,
                     "google": GoogleGenAIClient,
                     "openai": OpenAIClient,
                     "openrouter": OpenRouterClient,
-                    "ollama": OllamaClient,
                     "bedrock": BedrockClient,
                     "azure": AzureAIClient,
                     "dashscope": DashscopeClient
@@ -165,10 +165,10 @@ def get_embedder_config():
         dict: The embedder configuration with model_client resolved
     """
     embedder_type = EMBEDDER_TYPE
-    if embedder_type == 'google' and 'embedder_google' in configs:
-        return configs.get("embedder_google", {})
-    elif embedder_type == 'ollama' and 'embedder_ollama' in configs:
+    if embedder_type == 'ollama' and 'embedder_ollama' in configs:
         return configs.get("embedder_ollama", {})
+    elif embedder_type == 'google' and 'embedder_google' in configs:
+        return configs.get("embedder_google", {})
     else:
         return configs.get("embedder", {})
 
