@@ -2111,127 +2111,29 @@ Remember: This narrative helps clients pick between 5 candidates. Make it useful
         logger.info("💾 Agent 6: Persistence - Saving SQL and Vectors")
 
         supabase_success = False
-
-        interview_questions = state.metadata.get("interview_questions", [])
-        if interview_questions:
-            try:
-                import json as _json
-                questions_text = _json.dumps(interview_questions, indent=2)
-                
-                # Embed a searchable summary so retrieval works well
-                questions_summary = "Interview questions: " + " | ".join([
-                    q.get("question", "") for q in interview_questions
-                ])
-                questions_vec = get_embedding_safe(questions_summary)
-                
-                if questions_vec:
-                    vector_db.store_unified_profile(
-                        candidate_id=state.candidate_id,
-                        content_type="interview_questions",  # ← fetched by chat suggestion API
-                        text=questions_text,                 # full JSON stored as text
-                        embedding=questions_vec,
-                        vetted_score=state.encoded_data.get("vetted_score")
-                    )
-                    logger.info(f"   ✓ Qdrant: Stored {len(interview_questions)} interview questions")
-            except Exception as e:
-                logger.warning(f"   ⚠️ Failed to store interview questions: {e}")
-
-        # --- PART 2E: Store Red Flags (shown in client risk section) ---
-        red_flags_text = state.metadata.get("red_flags_raw", "")
-        if red_flags_text and red_flags_text.strip():
-            try:
-                flags_vec = get_embedding_safe(red_flags_text)
-                if flags_vec:
-                    vector_db.store_unified_profile(
-                        candidate_id=state.candidate_id,
-                        content_type="red_flags",  # ← shown in client dashboard risk section
-                        text=red_flags_text,
-                        embedding=flags_vec,
-                        vetted_score=state.encoded_data.get("vetted_score")
-                    )
-                    logger.info(f"   ✓ Qdrant: Stored red flags assessment")
-            except Exception as e:
-                logger.warning(f"   ⚠️ Failed to store red flags: {e}")
-
-        # --- PART 2F: Store Authenticity Report (shown on candidate profile) ---
-        authenticity_text = state.metadata.get("authenticity_raw", "")
-        if authenticity_text and authenticity_text.strip():
-            try:
-                auth_vec = get_embedding_safe(authenticity_text)
-                if auth_vec:
-                    vector_db.store_unified_profile(
-                        candidate_id=state.candidate_id,
-                        content_type="authenticity",  # ← trust signal on candidate profile
-                        text=authenticity_text,
-                        embedding=auth_vec,
-                        vetted_score=state.encoded_data.get("vetted_score")
-                    )
-                    logger.info(f"   ✓ Qdrant: Stored authenticity assessment")
-            except Exception as e:
-                logger.warning(f"   ⚠️ Failed to store authenticity: {e}")
-
-    
         qdrant_success = False
         errors = []
 
         try:
             db = get_supabase_client()
             vector_db = get_qdrant_client()
-            
-            # SWITCHED to Ollama Embedder as requested
-            # try:
-            #     embedder = get_embedder(embedder_type="ollama") 
-            #     logger.info("✅ Ollama Embedder loaded successfully")
-            # except Exception as e:
-            #     logger.error(f"❌ Ollama Embedder initialization failed: {e}")
-            #     embedder = None
 
             try:
-                embedder = get_embedder(embedder_type="ollama") 
+                embedder = get_embedder(embedder_type="ollama")
                 logger.info("✅ Ollama Embedder loaded successfully")
-            except Exception as e:
+            except Exception as e: 
                 logger.error(f"❌ Ollama Embedder initialization failed: {e}")
                 embedder = None
-            
-            # --- PART 1: SUPABASE (SQL) ---
-            repo_urls = [p.repo_url for p in state.projects if p.repo_url]
-            
-            sql_data = { 
-                "id": state.candidate_id, 
-                "repo_urls": repo_urls, 
-                "project_count": len(state.projects),
-                **state.encoded_data 
-            }
-            
-            try: 
-                db.create_candidate(sql_data)
-                logger.info(f"   ✓ Supabase: Saved candidate {state.candidate_id}")
-                supabase_success = True
-            except Exception as e: 
-                error_msg = f"Supabase failed: {e}"
-                logger.error(error_msg)
-                errors.append(error_msg)
 
-            # --- PART 2: VECTOR (Qdrant) ---
-            
+            # --- get_embedding_safe defined HERE first ---
             def get_embedding_safe(text_input):
-                """Generates embeddings using ONLY the Google embedder."""
-                # if not text_input or not str(text_input).strip():
-                #     return None
-
-                # ✅ Fixed variable name to text_input
                 if not text_input or not str(text_input).strip():
-                    print("Skipping empty string embedding to save API calls/prevent errors.")
                     return None
-                
                 if not embedder:
                     logger.error("⚠️ No Ollama embedder available for vector storage")
                     return None
-
                 try:
-                    # Note: Local Ollama does not require rate limit sleep
                     prefixed_text = f"search_document: {text_input}"
-                    # res = embedder(text_input)
                     res = embedder(prefixed_text)
                     if hasattr(res, 'data') and res.data and len(res.data) > 0:
                         return res.data[0].embedding if hasattr(res.data[0], 'embedding') else res.data[0]
@@ -2239,34 +2141,47 @@ Remember: This narrative helps clients pick between 5 candidates. Make it useful
                         return res
                 except Exception as e:
                     logger.error(f"⚠️ Embedding failed: {e}")
-                
                 return None
 
+            # --- PART 1: SUPABASE ---
+            repo_urls = [p.repo_url for p in state.projects if p.repo_url]
+            sql_data = {
+                "id": state.candidate_id,
+                "repo_urls": repo_urls,
+                "project_count": len(state.projects),
+                **state.encoded_data
+            }
             try:
-                # A. Store Biography (Specialized + Unified)
-                full_bio = state.biography
-                bio_vec = get_embedding_safe(full_bio)
-                
+                db.create_candidate(sql_data)
+                logger.info(f"   ✓ Supabase: Saved candidate {state.candidate_id}")
+                supabase_success = True
+            except Exception as e:
+                error_msg = f"Supabase failed: {e}"
+                logger.error(error_msg)
+                errors.append(error_msg)
+
+            # --- PART 2: VECTOR (Qdrant) ---
+            try:
+                # A. Biography
+                bio_vec = get_embedding_safe(state.biography)
                 if bio_vec:
                     vector_db.store_biography(
                         candidate_id=state.candidate_id,
-                        biography_text=full_bio,
+                        biography_text=state.biography,
                         embedding=bio_vec,
                         metadata={"score": state.encoded_data.get("vetted_score")}
                     )
-                    
                     vector_db.store_unified_profile(
                         candidate_id=state.candidate_id,
                         content_type="biography",
-                        text=full_bio,
+                        text=state.biography,
                         embedding=bio_vec,
                         vetted_score=state.encoded_data.get("vetted_score")
                     )
-                    logger.info(f"   ✓ Qdrant: Stored Biography (Dual Write)")
+                    logger.info("   ✓ Qdrant: Stored Biography")
 
-                # B. Store Projects
+                # B. Projects (blueprint, evidence, report)
                 for p in state.projects:
-                    # Blueprint
                     if p.blueprint:
                         bp_vec = get_embedding_safe(p.blueprint)
                         if bp_vec:
@@ -2287,7 +2202,6 @@ Remember: This narrative helps clients pick between 5 candidates. Make it useful
                                 vetted_score=state.encoded_data.get("vetted_score")
                             )
 
-                    # Evidence
                     if p.evidence:
                         ev_vec = get_embedding_safe(p.evidence)
                         if ev_vec:
@@ -2306,7 +2220,6 @@ Remember: This narrative helps clients pick between 5 candidates. Make it useful
                                 vetted_score=state.encoded_data.get("vetted_score")
                             )
 
-                    # Report
                     if p.report:
                         rpt_vec = get_embedding_safe(p.report)
                         if rpt_vec:
@@ -2327,7 +2240,7 @@ Remember: This narrative helps clients pick between 5 candidates. Make it useful
                                 vetted_score=state.encoded_data.get("vetted_score")
                             )
 
-                # C. Store Skills
+                # C. Skills
                 skills_text = "\n".join([
                     f"Tech Stack: {', '.join(state.encoded_data.get('tech_stack', []))}",
                     f"Domains: {', '.join(state.encoded_data.get('domains', []))}",
@@ -2335,20 +2248,16 @@ Remember: This narrative helps clients pick between 5 candidates. Make it useful
                     f"Best For: {', '.join(state.encoded_data.get('best_for_projects', []))}"
                 ])
                 skills_vec = get_embedding_safe(skills_text)
-                
                 if skills_vec:
-                    opps = state.encoded_data.get("best_for_projects", [])
-                    
                     vector_db.store_skills(
                         candidate_id=state.candidate_id,
                         skills_text=skills_text,
                         embedding=skills_vec,
                         tech_stack=state.encoded_data.get("tech_stack"),
                         domains=state.encoded_data.get("domains"),
-                        freelance_opportunities=opps, 
+                        freelance_opportunities=state.encoded_data.get("best_for_projects", []),
                         vetted_score=state.encoded_data.get("vetted_score")
                     )
-                    
                     vector_db.store_unified_profile(
                         candidate_id=state.candidate_id,
                         content_type="skills",
@@ -2358,8 +2267,55 @@ Remember: This narrative helps clients pick between 5 candidates. Make it useful
                         domains=state.encoded_data.get("domains"),
                         vetted_score=state.encoded_data.get("vetted_score")
                     )
-                    logger.info(f"   ✓ Qdrant: Stored Skills (Dual Write)")
-                
+                    logger.info("   ✓ Qdrant: Stored Skills")
+
+                # D. ✅ Interview Questions — NOW in right place
+                import json as _json
+                interview_questions = state.metadata.get("interview_questions", [])
+                if interview_questions:
+                    questions_text = _json.dumps(interview_questions, indent=2)
+                    questions_summary = "Interview questions: " + " | ".join([
+                        q.get("question", "") for q in interview_questions
+                    ])
+                    questions_vec = get_embedding_safe(questions_summary)
+                    if questions_vec:
+                        vector_db.store_unified_profile(
+                            candidate_id=state.candidate_id,
+                            content_type="interview_questions",
+                            text=questions_text,
+                            embedding=questions_vec,
+                            vetted_score=state.encoded_data.get("vetted_score")
+                        )
+                        logger.info(f"   ✓ Qdrant: Stored {len(interview_questions)} interview questions")
+
+                # E. ✅ Red Flags — NOW in right place
+                red_flags_text = state.metadata.get("red_flags_raw", "")
+                if red_flags_text and red_flags_text.strip():
+                    flags_vec = get_embedding_safe(red_flags_text)
+                    if flags_vec:
+                        vector_db.store_unified_profile(
+                            candidate_id=state.candidate_id,
+                            content_type="red_flags",
+                            text=red_flags_text,
+                            embedding=flags_vec,
+                            vetted_score=state.encoded_data.get("vetted_score")
+                        )
+                        logger.info("   ✓ Qdrant: Stored Red Flags")
+
+                # F. ✅ Authenticity — NOW in right place
+                authenticity_text = state.metadata.get("authenticity_raw", "")
+                if authenticity_text and authenticity_text.strip():
+                    auth_vec = get_embedding_safe(authenticity_text)
+                    if auth_vec:
+                        vector_db.store_unified_profile(
+                            candidate_id=state.candidate_id,
+                            content_type="authenticity",
+                            text=authenticity_text,
+                            embedding=auth_vec,
+                            vetted_score=state.encoded_data.get("vetted_score")
+                        )
+                        logger.info("   ✓ Qdrant: Stored Authenticity")
+
                 qdrant_success = True
 
             except Exception as e:
@@ -2381,9 +2337,8 @@ Remember: This narrative helps clients pick between 5 candidates. Make it useful
         except Exception as e:
             logger.error(f"❌ Persistence Critical Fail: {e}")
             state.metadata["persistence_status"] = "error"
-            
-        return state
 
+        return state
 
 def create_assessment_workflow():
     """Create the LangGraph workflow with the investigator agent."""

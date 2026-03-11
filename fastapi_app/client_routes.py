@@ -655,6 +655,64 @@ async def get_candidate_matches(candidate_id: str):
                 logger.error(f"Error fetching candidate matches after {max_retries} attempts: {e}")
                 raise HTTPException(status_code=500, detail=f"Failed after {max_retries} attempts: {str(e)}")
 
+@matching_router.get("/candidate/{candidate_id}/board")
+async def get_job_board(candidate_id: str):
+    """
+    Fetch the public job board for a candidate.
+    Returns candidate profile data (for matching) and all open jobs,
+    merged with the candidate's current status on those jobs.
+    """
+    db = SupabaseClient()
+    try:
+        # 1. Get candidate details for frontend matching logic
+        cand_res = db.client.from_("candidates").select("vetted_score, domains").eq("id", candidate_id).maybe_single().execute()
+        candidate = cand_res.data if cand_res.data else {}
+
+        # 2. Get active job candidates for this user to map their statuses
+        jc_res = db.client.from_("job_candidates").select("id, job_id, hire_status, developer_status, client_action").eq("candidate_id", candidate_id).execute()
+        jc_list = jc_res.data or []
+        
+        jc_map = {}
+        for jc in jc_list:
+            status = 'matched'
+            if jc.get('hire_status') == 'hired': status = 'hired'
+            elif jc.get('hire_status') == 'offer_made': status = 'offer'
+            elif jc.get('hire_status') == 'interview_scheduled': status = 'interviewing'
+            elif jc.get('client_action') == 'interview_requested': status = 'interview_requested'
+            elif jc.get('developer_status') in ['applied', 'interested', 'accepted']: status = 'interested'
+            elif jc.get('developer_status') == 'declined': status = 'declined'
+            
+            jc_map[jc['job_id']] = {'status': status, 'id': jc['id']}
+
+        # 3. Get all open jobs
+        jobs_res = db.client.from_("jobs").select(
+            "*, profiles_clients(id, company_name, first_name, last_name)"
+        ).eq("status", "open").eq("is_deleted", False).order("created_at", desc=True).execute()
+        
+        jobs = jobs_res.data or []
+        
+        # 4. Merge and filter out declined jobs
+        final_jobs = []
+        for j in jobs:
+            j_id = j['id']
+            match_info = jc_map.get(j_id, {})
+            
+            # Skip jobs the candidate already declined
+            if match_info.get('status') == 'declined':
+                continue 
+            
+            j['my_status'] = match_info.get('status')
+            j['job_candidate_id'] = match_info.get('id')
+            final_jobs.append(j)
+
+        return {
+            "candidate": candidate,
+            "jobs": final_jobs
+        }
+    except Exception as e:
+        logger.error(f"Error fetching job board: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @matching_router.get("/candidate/{candidate_id}/active-projects")
 async def get_candidate_active_projects(candidate_id: str):
     """
