@@ -156,6 +156,7 @@ async def test_get_session_rollback_on_exception(txn_probe_table):
 
 def test_user_model_table_and_columns():
     from database.models import User, VALID_ROLES
+    from sqlalchemy import CheckConstraint
 
     assert User.__tablename__ == "users"
     cols = User.__table__.columns
@@ -164,6 +165,24 @@ def test_user_model_table_and_columns():
     assert cols["password_hash"].nullable is False
     assert cols["role"].nullable is False
     assert VALID_ROLES == ("developer", "client", "admin")
+
+    # Assert the CHECK constraint exists and is correctly derived from VALID_ROLES
+    check_constraints = [
+        c for c in User.__table__.constraints
+        if isinstance(c, CheckConstraint)
+    ]
+    assert len(check_constraints) == 1, "User table should have exactly one CHECK constraint"
+    check = check_constraints[0]
+    assert check.name == "users_role_check"
+
+    # Verify the constraint condition contains all roles from VALID_ROLES
+    constraint_text = str(check.sqltext)
+    for role in VALID_ROLES:
+        assert f"'{role}'" in constraint_text, f"Role '{role}' should be in CHECK constraint, got: {constraint_text}"
+
+    # Verify the constraint is derived from VALID_ROLES (text must match the f-string)
+    expected_constraint = f"role IN {VALID_ROLES}"
+    assert constraint_text == expected_constraint, f"Expected '{expected_constraint}', got '{constraint_text}'"
 
 
 def test_refresh_token_model_fk_cascades_to_user():
