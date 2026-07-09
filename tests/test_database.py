@@ -1,6 +1,5 @@
 """Tests for the async SQLAlchemy layer and Alembic-managed schema."""
 
-import os
 import pytest
 from sqlalchemy import text
 
@@ -39,4 +38,4 @@ async def test_engine_connects_to_local_postgres():
 async def test_session_factory_yields_working_session():
     async with AsyncSessionLocal() as session:
         result = await session.execute(text("SELECT current_database()"))
-        assert result.scalar_one() == "postgres"
+        assert result.scalar_one() == "vetric"
