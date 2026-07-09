@@ -92,3 +92,5 @@ exports/
 # ============================================
 _archive/
 poetry.lock
+# Old code kept for reference, not tracked
+archive/

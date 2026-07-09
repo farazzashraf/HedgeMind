@@ -41,10 +41,10 @@ class TestArchitectToDetectiveFlow:
 
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
+    @patch('agents.ChatOpenAI')
     def test_architect_output_feeds_detective(self, mock_chat):
         """Architect's blueprint should be used by Detective to generate questions."""
-        from langgraph_agents import LangGraphAgents, ProjectAnalysisState
+        from agents import LangGraphAgents, ProjectAnalysisState
         from adalflow.core.types import Document
 
         # Setup mock responses for each agent
@@ -105,11 +105,11 @@ class TestDetectiveToAnalystFlow:
 
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
-    @patch('langgraph_agents.semantic_retrieve')
+    @patch('agents.ChatOpenAI')
+    @patch('agents.semantic_retrieve')
     def test_detective_questions_used_by_analyst(self, mock_retrieve, mock_chat):
         """Analyst should use Detective's questions to gather evidence."""
-        from langgraph_agents import LangGraphAgents, ProjectAnalysisState
+        from agents import LangGraphAgents, ProjectAnalysisState
         from adalflow.core.types import Document
 
         # Setup mocks
@@ -160,10 +160,10 @@ class TestAnalystToReporterFlow:
 
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
+    @patch('agents.ChatOpenAI')
     def test_analyst_evidence_used_in_report(self, mock_chat):
         """Reporter should use blueprint and evidence to create assessment."""
-        from langgraph_agents import LangGraphAgents, ProjectAnalysisState
+        from agents import LangGraphAgents, ProjectAnalysisState
 
         # Setup mock
         mock_llm = create_mock_llm("""# 📊 SKILL SUMMARY
@@ -207,11 +207,11 @@ class TestFullProjectPipeline:
 
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
-    @patch('langgraph_agents.semantic_retrieve')
+    @patch('agents.ChatOpenAI')
+    @patch('agents.semantic_retrieve')
     def test_single_project_full_pipeline(self, mock_retrieve, mock_chat):
         """Run all 4 project-level agents in sequence."""
-        from langgraph_agents import LangGraphAgents, ProjectAnalysisState
+        from agents import LangGraphAgents, ProjectAnalysisState
         from adalflow.core.types import Document
 
         # Setup sequential mock responses
@@ -277,10 +277,10 @@ class TestBiographerSynthesis:
 
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
+    @patch('agents.ChatOpenAI')
     def test_biographer_combines_multiple_reports(self, mock_chat):
         """Biographer should create unified narrative from multiple projects."""
-        from langgraph_agents import LangGraphAgents, CandidateAssessmentState, ProjectAnalysisState
+        from agents import LangGraphAgents, CandidateAssessmentState, ProjectAnalysisState
 
         # Setup mock
         mock_llm = create_mock_llm("""## Executive Summary
@@ -348,10 +348,10 @@ class TestEncoderExtraction:
 
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
+    @patch('agents.ChatOpenAI')
     def test_encoder_extracts_structured_data(self, mock_chat):
         """Encoder should extract JSON from narrative biography."""
-        from langgraph_agents import LangGraphAgents, CandidateAssessmentState, ProjectAnalysisState
+        from agents import LangGraphAgents, CandidateAssessmentState, ProjectAnalysisState
 
         # Setup mock with JSON response
         mock_llm = create_mock_llm('''{
@@ -416,15 +416,15 @@ class TestFullCandidateAssessment:
 
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
-    @patch('langgraph_agents.semantic_retrieve')
+    @patch('agents.ChatOpenAI')
+    @patch('agents.semantic_retrieve')
     def test_complete_assessment_flow(self, mock_retrieve, mock_chat):
         """Run the full assessment: Projects → Biographer → Encoder.
 
         This tests that the full pipeline executes without errors and
         each agent produces output that subsequent agents can consume.
         """
-        from langgraph_agents import LangGraphAgents, CandidateAssessmentState, ProjectAnalysisState
+        from agents import LangGraphAgents, CandidateAssessmentState, ProjectAnalysisState
         from adalflow.core.types import Document
 
         # Setup sequential mock responses for full flow
@@ -521,10 +521,10 @@ class TestErrorPropagation:
 
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
+    @patch('agents.ChatOpenAI')
     def test_architect_error_captured_in_metadata(self, mock_chat):
         """Errors in agents should be captured in state metadata."""
-        from langgraph_agents import LangGraphAgents, ProjectAnalysisState
+        from agents import LangGraphAgents, ProjectAnalysisState
 
         # Setup mock to raise an error
         mock_llm = MagicMock()
@@ -554,10 +554,10 @@ class TestWorkflowGraphExecution:
 
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
+    @patch('agents.ChatOpenAI')
     def test_workflow_creates_valid_graph(self, mock_chat):
         """The workflow should create a valid compilable graph."""
-        from langgraph_agents import create_assessment_workflow
+        from agents import create_assessment_workflow
 
         mock_llm = create_mock_llm("mock response")
         mock_chat.return_value = mock_llm
@@ -581,10 +581,10 @@ class TestStateImmutability:
 
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
+    @patch('agents.ChatOpenAI')
     def test_state_updates_preserve_original(self, mock_chat):
         """Updating state in one agent shouldn't affect previous state."""
-        from langgraph_agents import LangGraphAgents, ProjectAnalysisState
+        from agents import LangGraphAgents, ProjectAnalysisState
         from adalflow.core.types import Document
 
         mock_llm = create_mock_llm("## Technical Profile\n\nPython developer")
@@ -664,7 +664,7 @@ class TestMultipleRepositoryScenarios:
 
     def _run_full_assessment(self, agents, repo_urls):
         """Run full assessment pipeline for given repos."""
-        from langgraph_agents import CandidateAssessmentState, ProjectAnalysisState
+        from agents import CandidateAssessmentState, ProjectAnalysisState
         from adalflow.core.types import Document
 
         projects = []
@@ -703,11 +703,11 @@ class TestMultipleRepositoryScenarios:
     # ==================== 1 REPO TEST ====================
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
-    @patch('langgraph_agents.semantic_retrieve')
+    @patch('agents.ChatOpenAI')
+    @patch('agents.semantic_retrieve')
     def test_single_repository_assessment(self, mock_retrieve, mock_chat):
         """Test assessment with exactly 1 repository."""
-        from langgraph_agents import LangGraphAgents
+        from agents import LangGraphAgents
 
         self._setup_mocks(mock_chat, mock_retrieve, 1)
         agents = LangGraphAgents()
@@ -726,11 +726,11 @@ class TestMultipleRepositoryScenarios:
     # ==================== 2 REPOS TEST ====================
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
-    @patch('langgraph_agents.semantic_retrieve')
+    @patch('agents.ChatOpenAI')
+    @patch('agents.semantic_retrieve')
     def test_two_repository_assessment(self, mock_retrieve, mock_chat):
         """Test assessment with exactly 2 repositories."""
-        from langgraph_agents import LangGraphAgents
+        from agents import LangGraphAgents
 
         self._setup_mocks(mock_chat, mock_retrieve, 2)
         agents = LangGraphAgents()
@@ -754,11 +754,11 @@ class TestMultipleRepositoryScenarios:
     # ==================== 3 REPOS TEST ====================
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
-    @patch('langgraph_agents.semantic_retrieve')
+    @patch('agents.ChatOpenAI')
+    @patch('agents.semantic_retrieve')
     def test_three_repository_assessment(self, mock_retrieve, mock_chat):
         """Test assessment with exactly 3 repositories."""
-        from langgraph_agents import LangGraphAgents
+        from agents import LangGraphAgents
 
         self._setup_mocks(mock_chat, mock_retrieve, 3)
         agents = LangGraphAgents()
@@ -781,11 +781,11 @@ class TestMultipleRepositoryScenarios:
     # ==================== 4 REPOS TEST ====================
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
-    @patch('langgraph_agents.semantic_retrieve')
+    @patch('agents.ChatOpenAI')
+    @patch('agents.semantic_retrieve')
     def test_four_repository_assessment(self, mock_retrieve, mock_chat):
         """Test assessment with exactly 4 repositories."""
-        from langgraph_agents import LangGraphAgents
+        from agents import LangGraphAgents
 
         self._setup_mocks(mock_chat, mock_retrieve, 4)
         agents = LangGraphAgents()
@@ -809,11 +809,11 @@ class TestMultipleRepositoryScenarios:
     # ==================== 5 REPOS TEST (MAX) ====================
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
-    @patch('langgraph_agents.semantic_retrieve')
+    @patch('agents.ChatOpenAI')
+    @patch('agents.semantic_retrieve')
     def test_five_repository_assessment_max_limit(self, mock_retrieve, mock_chat):
         """Test assessment with exactly 5 repositories (maximum allowed)."""
-        from langgraph_agents import LangGraphAgents
+        from agents import LangGraphAgents
 
         self._setup_mocks(mock_chat, mock_retrieve, 5)
         agents = LangGraphAgents()
@@ -839,11 +839,11 @@ class TestMultipleRepositoryScenarios:
     # ==================== PHASE COUNTING TEST ====================
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
-    @patch('langgraph_agents.semantic_retrieve')
+    @patch('agents.ChatOpenAI')
+    @patch('agents.semantic_retrieve')
     def test_phase_count_calculation_for_different_repos(self, mock_retrieve, mock_chat):
         """Test that phase count is calculated correctly: (n * 5) + 2."""
-        from langgraph_agents import LangGraphAgents
+        from agents import LangGraphAgents
 
         # Phase calculation: 5 phases per project (ingestion + 4 agents) + 2 synthesis (biographer + encoder)
         expected_phases = {
@@ -861,11 +861,11 @@ class TestMultipleRepositoryScenarios:
     # ==================== AGENT TIMING TRACKING TEST ====================
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
-    @patch('langgraph_agents.semantic_retrieve')
+    @patch('agents.ChatOpenAI')
+    @patch('agents.semantic_retrieve')
     def test_all_agents_called_for_each_repo(self, mock_retrieve, mock_chat):
         """Verify all 6 agent types are invoked for multi-repo assessment."""
-        from langgraph_agents import LangGraphAgents
+        from agents import LangGraphAgents
 
         self._setup_mocks(mock_chat, mock_retrieve, 3)
         agents = LangGraphAgents()
@@ -903,10 +903,10 @@ class TestRepositoryCountEdgeCases:
 
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
+    @patch('agents.ChatOpenAI')
     def test_empty_repository_list_handled(self, mock_chat):
         """Test behavior with no repositories (edge case)."""
-        from langgraph_agents import LangGraphAgents, CandidateAssessmentState
+        from agents import LangGraphAgents, CandidateAssessmentState
 
         mock_llm = MagicMock()
         mock_response = Mock()
@@ -932,11 +932,11 @@ class TestRepositoryCountEdgeCases:
 
     @pytest.mark.integration
     @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test_key_12345"})
-    @patch('langgraph_agents.ChatOpenAI')
-    @patch('langgraph_agents.semantic_retrieve')
+    @patch('agents.ChatOpenAI')
+    @patch('agents.semantic_retrieve')
     def test_duplicate_repository_urls(self, mock_retrieve, mock_chat):
         """Test assessment with duplicate repository URLs."""
-        from langgraph_agents import LangGraphAgents, CandidateAssessmentState, ProjectAnalysisState
+        from agents import LangGraphAgents, CandidateAssessmentState, ProjectAnalysisState
         from adalflow.core.types import Document
 
         responses = iter([

@@ -1,319 +1,313 @@
--- ============================================================================
--- VETTED.AI DATABASE SCHEMA FOR SUPABASE
--- ============================================================================
--- Run this in Supabase SQL Editor to create all tables
--- Vector embeddings are stored separately in Qdrant
--- ============================================================================
+create table public.candidates (
+  id uuid not null,
+  vetted_score integer null,
+  readiness_level public.readiness_level null,
+  supervision_level public.supervision_level null,
+  portfolio_quality public.portfolio_quality null,
+  estimated_hourly_rate numeric(10, 2) null,
+  tech_stack text[] null,
+  frameworks text[] null,
+  domains text[] null,
+  best_for_projects text[] null,
+  repo_urls text[] null,
+  project_count integer null default 0,
+  created_at timestamp with time zone null default now(),
+  updated_at timestamp with time zone null default now(),
+  primary_strengths text[] null,
+  is_available boolean null default true,
+  employment_type text null default 'Freelance'::text,
+  constraint candidates_pkey primary key (id),
+  constraint candidates_id_fkey foreign KEY (id) references profiles_candidate (id) on delete CASCADE,
+  constraint candidates_vetted_score_check check (
+    (
+      (vetted_score >= 0)
+      and (vetted_score <= 100)
+    )
+  )
+) TABLESPACE pg_default;
 
--- ============================================================================
--- ENUM TYPES
--- ============================================================================
+create index IF not exists idx_candidates_vetted_score on public.candidates using btree (vetted_score desc) TABLESPACE pg_default;
 
-CREATE TYPE readiness_level AS ENUM ('ready', 'guidance_needed', 'not_ready', 'early_stage');
-CREATE TYPE supervision_level AS ENUM ('independent', 'standard', 'active_mentorship', 'learning_focused');
-CREATE TYPE portfolio_quality AS ENUM ('exceptional', 'strong', 'competent', 'junior', 'developing');
-CREATE TYPE complexity_level AS ENUM ('simple', 'medium', 'complex');
-CREATE TYPE independence_level AS ENUM ('fully_independent', 'minimal_guidance', 'needs_collaboration', 'requires_mentorship');
+create index IF not exists idx_candidates_readiness on public.candidates using btree (readiness_level) TABLESPACE pg_default;
 
--- ============================================================================
--- CANDIDATES TABLE (Main table)
--- ============================================================================
+create index IF not exists idx_candidates_created on public.candidates using btree (created_at desc) TABLESPACE pg_default;
 
-CREATE TABLE candidates (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    candidate_id VARCHAR(255) UNIQUE NOT NULL,
-    
-    -- Scores and Levels
-    vetted_score INTEGER CHECK (vetted_score >= 0 AND vetted_score <= 100),
-    readiness_level readiness_level,
-    supervision_level supervision_level,
-    portfolio_quality portfolio_quality,
-    
-    -- Professional Info
-    ideal_team_role VARCHAR(255),
-    years_of_experience INTEGER,
-    has_leadership_experience BOOLEAN DEFAULT FALSE,
-    communication_ready BOOLEAN DEFAULT FALSE,
-    estimated_hourly_rate DECIMAL(10, 2),
-    
-    -- Text Fields
-    client_match_profile TEXT,
-    biography TEXT,
-    final_report TEXT,
-    
-    -- Metadata
-    project_count INTEGER DEFAULT 0,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-);
+create index IF not exists idx_candidates_tech_stack on public.candidates using gin (tech_stack) TABLESPACE pg_default;
 
--- Index for fast lookups
-CREATE INDEX idx_candidates_vetted_score ON candidates(vetted_score DESC);
-CREATE INDEX idx_candidates_readiness ON candidates(readiness_level);
-CREATE INDEX idx_candidates_created ON candidates(created_at DESC);
+create index IF not exists idx_candidates_frameworks on public.candidates using gin (frameworks) TABLESPACE pg_default;
 
--- ============================================================================
--- PROJECTS TABLE
--- ============================================================================
+create index IF not exists idx_candidates_domains on public.candidates using gin (domains) TABLESPACE pg_default;
 
-CREATE TABLE projects (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    candidate_id UUID REFERENCES candidates(id) ON DELETE CASCADE,
-    project_id VARCHAR(255) NOT NULL,
-    repo_url VARCHAR(500) NOT NULL,
-    
-    -- Analysis Results
-    blueprint TEXT,
-    evidence TEXT,
-    report TEXT,
-    
-    -- Metadata
-    files_analyzed TEXT[], -- Array of file paths
-    analysis_metadata JSONB DEFAULT '{}',
-    
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    
-    UNIQUE(candidate_id, project_id)
-);
+create index IF not exists idx_candidates_best_for on public.candidates using gin (best_for_projects) TABLESPACE pg_default;
 
-CREATE INDEX idx_projects_candidate ON projects(candidate_id);
+create index IF not exists idx_candidates_primary_strengths on public.candidates using gin (primary_strengths) TABLESPACE pg_default;
 
--- ============================================================================
--- TECH STACK TABLE (Many-to-Many)
--- ============================================================================
+create trigger update_candidates_updated_at BEFORE
+update on candidates for EACH row
+execute FUNCTION update_updated_at_column ();
 
-CREATE TABLE tech_stack (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    candidate_id UUID REFERENCES candidates(id) ON DELETE CASCADE,
-    tech_name VARCHAR(100) NOT NULL,
-    
-    UNIQUE(candidate_id, tech_name)
-);
 
-CREATE INDEX idx_tech_stack_candidate ON tech_stack(candidate_id);
-CREATE INDEX idx_tech_stack_name ON tech_stack(tech_name);
 
--- ============================================================================
--- FRAMEWORKS TABLE
--- ============================================================================
+create table public.job_candidates (
+  id uuid not null default gen_random_uuid (),
+  job_id uuid not null,
+  candidate_id uuid not null,
+  source text not null,
+  ai_match_score integer null,
+  match_reasoning text null,
+  ai_matched_at timestamp with time zone null,
+  developer_status text not null default 'pending'::text,
+  developer_responded_at timestamp with time zone null,
+  client_status text not null default 'new'::text,
+  is_viewed_by_client boolean not null default false,
+  client_reviewed_at timestamp with time zone null,
+  created_at timestamp with time zone not null default now(),
+  updated_at timestamp with time zone not null default now(),
+  admin_approved boolean null default false,
+  client_action text null,
+  client_action_at timestamp with time zone null,
+  interview_scheduled_at timestamp with time zone null,
+  hire_status text null default 'pending'::text,
+  candidate_response text null,
+  candidate_response_at timestamp with time zone null,
+  admin_hire_notified_at timestamp with time zone null,
+  candidate_hire_notified_at timestamp with time zone null,
+  is_job_deleted boolean null default false,
+  constraint job_candidates_pkey primary key (id),
+  constraint job_candidates_job_candidate_unique unique (job_id, candidate_id),
+  constraint job_candidates_job_id_fkey foreign KEY (job_id) references jobs (id) on delete CASCADE,
+  constraint job_candidates_candidate_id_fkey foreign KEY (candidate_id) references profiles_candidate (id) on delete CASCADE,
+  constraint job_candidates_developer_status_check check (
+    (
+      developer_status = any (
+        array[
+          'new'::text,
+          'pending_approval'::text,
+          'pending'::text,
+          'interested'::text,
+          'accepted'::text,
+          'accepted_by_developer'::text,
+          'accepted_by_candidate'::text,
+          'accepted_by_client'::text,
+          'interview_scheduled'::text,
+          'offer_sent'::text,
+          'offer_made'::text,
+          'hired'::text,
+          'rejected'::text,
+          'declined'::text
+        ]
+      )
+    )
+  ),
+  constraint job_candidates_hire_status_check check (
+    (
+      hire_status = any (
+        array[
+          'pending'::text,
+          'interview_scheduled'::text,
+          'offer_made'::text,
+          'accepted'::text,
+          'declined'::text,
+          'hired'::text
+        ]
+      )
+    )
+  ),
+  constraint job_candidates_score_check check (
+    (
+      (ai_match_score >= 0)
+      and (ai_match_score <= 100)
+    )
+  ),
+  constraint job_candidates_source_check check (
+    (
+      source = any (
+        array[
+          'ai_match'::text,
+          'self_applied'::text,
+          'both'::text
+        ]
+      )
+    )
+  ),
+  constraint job_candidates_candidate_response_check check (
+    (
+      candidate_response = any (array['accepted'::text, 'declined'::text])
+    )
+  ),
+  constraint job_candidates_client_action_check check (
+    (
+      (client_action is null)
+      or (
+        client_action = any (
+          array['interview_requested'::text, 'direct_hire'::text]
+        )
+      )
+    )
+  ),
+  constraint job_candidates_client_status_check check (
+    (
+      client_status = any (
+        array[
+          'new'::text,
+          'reviewed'::text,
+          'shortlisted'::text,
+          'rejected'::text,
+          'hired'::text
+        ]
+      )
+    )
+  )
+) TABLESPACE pg_default;
 
-CREATE TABLE frameworks (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    candidate_id UUID REFERENCES candidates(id) ON DELETE CASCADE,
-    framework_name VARCHAR(100) NOT NULL,
-    
-    UNIQUE(candidate_id, framework_name)
-);
+create index IF not exists idx_job_candidates_job_id on public.job_candidates using btree (job_id) TABLESPACE pg_default;
 
-CREATE INDEX idx_frameworks_candidate ON frameworks(candidate_id);
-CREATE INDEX idx_frameworks_name ON frameworks(framework_name);
+create index IF not exists idx_job_candidates_candidate_id on public.job_candidates using btree (candidate_id) TABLESPACE pg_default;
 
--- ============================================================================
--- DOMAINS TABLE
--- ============================================================================
+create index IF not exists idx_job_candidates_status on public.job_candidates using btree (job_id, client_status, developer_status) TABLESPACE pg_default;
 
-CREATE TABLE domains (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    candidate_id UUID REFERENCES candidates(id) ON DELETE CASCADE,
-    domain VARCHAR(100) NOT NULL,
-    
-    UNIQUE(candidate_id, domain)
-);
+create trigger update_job_candidates_updated_at BEFORE
+update on job_candidates for EACH row
+execute FUNCTION update_updated_at_column ();
 
-CREATE INDEX idx_domains_candidate ON domains(candidate_id);
-CREATE INDEX idx_domains_name ON domains(domain);
 
--- ============================================================================
--- FREELANCE OPPORTUNITIES TABLE
--- ============================================================================
+create table public.jobs (
+  id uuid not null default gen_random_uuid (),
+  client_id uuid not null,
+  title text not null,
+  description text not null,
+  min_vetted_score integer null default 80,
+  status text null default 'open'::text,
+  created_at timestamp with time zone not null default timezone ('utc'::text, now()),
+  is_deleted boolean null default false,
+  required_skills text[] null default '{}'::text[],
+  required_domains text[] null default '{}'::text[],
+  seniority_level text null default 'mid'::text,
+  ai_matching_status text null default 'pending'::text,
+  extracted_at timestamp with time zone null,
+  ai_extraction_status text null default 'pending'::text,
+  work_type text null,
+  duration text null,
+  budget_range text null,
+  updated_at timestamp with time zone null default now(),
+  constraint jobs_pkey primary key (id),
+  constraint jobs_client_id_fkey foreign KEY (client_id) references profiles_clients (id),
+  constraint jobs_ai_matching_status_check check (
+    (
+      ai_matching_status = any (
+        array[
+          'pending'::text,
+          'processing'::text,
+          'completed'::text,
+          'failed'::text
+        ]
+      )
+    )
+  ),
+  constraint jobs_status_check check (
+    (
+      status = any (
+        array['open'::text, 'closed'::text, 'hired'::text]
+      )
+    )
+  )
+) TABLESPACE pg_default;
 
-CREATE TABLE freelance_opportunities (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    candidate_id UUID REFERENCES candidates(id) ON DELETE CASCADE,
-    
-    project_type VARCHAR(255) NOT NULL,
-    description TEXT,
-    complexity complexity_level,
-    independence_level independence_level,
-    estimated_delivery_capability TEXT,
-    
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-);
+create trigger trg_sync_job_soft_delete
+after
+update OF is_deleted on jobs for EACH row
+execute FUNCTION sync_job_soft_delete ();
 
-CREATE INDEX idx_freelance_candidate ON freelance_opportunities(candidate_id);
-CREATE INDEX idx_freelance_complexity ON freelance_opportunities(complexity);
-CREATE INDEX idx_freelance_independence ON freelance_opportunities(independence_level);
+create trigger update_jobs_updated_at BEFORE
+update on jobs for EACH row
+execute FUNCTION update_updated_at_column ();
 
--- ============================================================================
--- BEST FOR PROJECTS TABLE
--- ============================================================================
 
-CREATE TABLE best_for_projects (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    candidate_id UUID REFERENCES candidates(id) ON DELETE CASCADE,
-    project_type VARCHAR(255) NOT NULL,
-    
-    UNIQUE(candidate_id, project_type)
-);
+create table public.messages (
+  id uuid not null default extensions.uuid_generate_v4 (),
+  match_id uuid null,
+  sender_id uuid not null,
+  receiver_id uuid not null,
+  content text not null,
+  ai_flagged boolean null default false,
+  created_at timestamp with time zone null default timezone ('utc'::text, now()),
+  is_read boolean null default false,
+  constraint messages_pkey primary key (id),
+  constraint messages_match_id_fkey foreign KEY (match_id) references job_candidates (id) on delete CASCADE
+) TABLESPACE pg_default;
 
-CREATE INDEX idx_best_for_candidate ON best_for_projects(candidate_id);
 
--- ============================================================================
--- PRIMARY STRENGTHS TABLE
--- ============================================================================
+create table public.notifications (
+  id uuid not null default gen_random_uuid (),
+  user_id uuid not null,
+  type text not null,
+  title text not null,
+  message text not null,
+  metadata jsonb null default '{}'::jsonb,
+  is_read boolean null default false,
+  created_at timestamp with time zone null default now(),
+  updated_at timestamp with time zone null default now(),
+  link text null,
+  constraint notifications_pkey primary key (id),
+  constraint notifications_user_id_fkey foreign KEY (user_id) references auth.users (id) on delete CASCADE
+) TABLESPACE pg_default;
 
-CREATE TABLE primary_strengths (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    candidate_id UUID REFERENCES candidates(id) ON DELETE CASCADE,
-    strength VARCHAR(500) NOT NULL,
-    
-    UNIQUE(candidate_id, strength)
-);
+create index IF not exists idx_notifications_user_id_is_read on public.notifications using btree (user_id, is_read) TABLESPACE pg_default;
 
-CREATE INDEX idx_strengths_candidate ON primary_strengths(candidate_id);
+create trigger update_notifications_updated_at BEFORE
+update on notifications for EACH row
+execute FUNCTION update_updated_at_column ();
 
--- ============================================================================
--- GROWTH AREAS TABLE
--- ============================================================================
+create table public.profiles_admins (
+  id uuid not null,
+  email text null,
+  first_name text null,
+  last_name text null,
+  role text not null default 'admin'::text,
+  created_at timestamp with time zone not null default now(),
+  updated_at timestamp with time zone not null default now(),
+  constraint profiles_admins_pkey primary key (id),
+  constraint profiles_admins_id_fkey foreign KEY (id) references auth.users (id) on delete CASCADE
+) TABLESPACE pg_default;
 
-CREATE TABLE growth_areas (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    candidate_id UUID REFERENCES candidates(id) ON DELETE CASCADE,
-    growth_area VARCHAR(500) NOT NULL,
-    
-    UNIQUE(candidate_id, growth_area)
-);
+create unique INDEX IF not exists idx_profiles_admins_email on public.profiles_admins using btree (lower(email)) TABLESPACE pg_default;
 
-CREATE INDEX idx_growth_candidate ON growth_areas(candidate_id);
+create trigger update_profiles_admins_updated_at BEFORE
+update on profiles_admins for EACH row
+execute FUNCTION update_updated_at_column ();
 
--- ============================================================================
--- RED FLAGS TABLE
--- ============================================================================
+create table public.profiles_candidate (
+  id uuid not null,
+  email text null,
+  first_name text null,
+  last_name text null,
+  location text null,
+  designation text null,
+  github_profile text null,
+  vetted_score integer null default 0,
+  tech_stack text[] null,
+  readiness_level text null,
+  created_at timestamp with time zone null default now(),
+  hourly_rate numeric(10, 2) null,
+  bio text null,
+  availability text null,
+  years_of_experience integer null,
+  avatar_url text null,
+  github_access_token text null,
+  is_available boolean null default true,
+  constraint profiles_candidate_pkey primary key (id),
+  constraint profiles_candidate_id_fkey foreign KEY (id) references auth.users (id) on delete CASCADE
+) TABLESPACE pg_default;
 
-CREATE TABLE red_flags (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    candidate_id UUID REFERENCES candidates(id) ON DELETE CASCADE,
-    red_flag TEXT NOT NULL,
-    
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-);
-
-CREATE INDEX idx_red_flags_candidate ON red_flags(candidate_id);
-
--- ============================================================================
--- NOTE: Vector embeddings are stored in Qdrant (separate vector database)
--- ============================================================================
--- Collections in Qdrant:
---   - candidate_biographies: Candidate biography embeddings
---   - project_blueprints: Technical blueprint embeddings  
---   - project_evidence: Evidence analysis embeddings
---   - project_reports: Report embeddings
---   - candidate_skills: Combined skills for matching
--- ============================================================================
-
--- ============================================================================
--- HELPER FUNCTIONS
--- ============================================================================
-
--- Function to update updated_at timestamp
-CREATE OR REPLACE FUNCTION update_updated_at_column()
-RETURNS TRIGGER AS $$
-BEGIN
-    NEW.updated_at = NOW();
-    RETURN NEW;
-END;
-$$ language 'plpgsql';
-
--- Trigger for candidates table
-CREATE TRIGGER update_candidates_updated_at
-    BEFORE UPDATE ON candidates
-    FOR EACH ROW
-    EXECUTE FUNCTION update_updated_at_column();
-
--- ============================================================================
--- NOTE: Vector similarity search is handled by Qdrant
--- Use the qdrant_client.py for semantic search operations
--- ============================================================================
-
--- ============================================================================
--- VIEWS FOR EASY QUERYING
--- ============================================================================
-
--- Full candidate view with aggregated data
-CREATE OR REPLACE VIEW candidate_full_profile AS
-SELECT 
-    c.*,
-    COALESCE(
-        (SELECT array_agg(ts.tech_name) FROM tech_stack ts WHERE ts.candidate_id = c.id),
-        ARRAY[]::VARCHAR[]
-    ) AS tech_stack_list,
-    COALESCE(
-        (SELECT array_agg(f.framework_name) FROM frameworks f WHERE f.candidate_id = c.id),
-        ARRAY[]::VARCHAR[]
-    ) AS frameworks_list,
-    COALESCE(
-        (SELECT array_agg(d.domain) FROM domains d WHERE d.candidate_id = c.id),
-        ARRAY[]::VARCHAR[]
-    ) AS domains_list,
-    COALESCE(
-        (SELECT array_agg(ps.strength) FROM primary_strengths ps WHERE ps.candidate_id = c.id),
-        ARRAY[]::VARCHAR[]
-    ) AS strengths_list,
-    COALESCE(
-        (SELECT array_agg(ga.growth_area) FROM growth_areas ga WHERE ga.candidate_id = c.id),
-        ARRAY[]::VARCHAR[]
-    ) AS growth_areas_list,
-    COALESCE(
-        (SELECT COUNT(*) FROM projects p WHERE p.candidate_id = c.id),
-        0
-    ) AS total_projects
-FROM candidates c;
-
--- Freelance opportunities view
-CREATE OR REPLACE VIEW candidate_opportunities AS
-SELECT 
-    c.candidate_id,
-    c.vetted_score,
-    c.readiness_level,
-    fo.project_type,
-    fo.description,
-    fo.complexity,
-    fo.independence_level
-FROM candidates c
-JOIN freelance_opportunities fo ON fo.candidate_id = c.id
-ORDER BY c.vetted_score DESC;
-
--- ============================================================================
--- ROW LEVEL SECURITY (Optional - Enable if needed)
--- ============================================================================
-
--- ALTER TABLE candidates ENABLE ROW LEVEL SECURITY;
--- ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
--- ALTER TABLE candidate_embeddings ENABLE ROW LEVEL SECURITY;
-
--- ============================================================================
--- SAMPLE QUERIES
--- ============================================================================
-
-/*
--- Insert a candidate
-INSERT INTO candidates (candidate_id, vetted_score, readiness_level, biography)
-VALUES ('cand_001', 85, 'ready', 'Full-stack developer with 5 years experience...');
-
--- Get full candidate profile
-SELECT * FROM candidate_full_profile WHERE candidate_id = 'cand_001';
-
--- Search candidates by tech stack
-SELECT c.* FROM candidates c
-JOIN tech_stack ts ON ts.candidate_id = c.id
-WHERE ts.tech_name IN ('python', 'fastapi', 'react');
-
--- Find candidates ready for complex freelance work
-SELECT * FROM candidate_opportunities
-WHERE complexity = 'complex' AND independence_level = 'fully_independent';
-
--- For vector similarity search, use Qdrant:
--- from database.qdrant_client import get_qdrant_client
--- vector_db = get_qdrant_client()
--- results = vector_db.search_candidates_by_skills(query_embedding)
-*/
+create table public.profiles_clients (
+  id uuid not null,
+  email text null,
+  first_name text null,
+  last_name text null,
+  location text null,
+  company_name text null,
+  phone text null,
+  created_at timestamp with time zone null default now(),
+  constraint profiles_clients_pkey primary key (id),
+  constraint profiles_clients_id_fkey foreign KEY (id) references auth.users (id) on delete CASCADE
+) TABLESPACE pg_default;

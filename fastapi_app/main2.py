@@ -9,7 +9,7 @@ from pathlib import Path
 parent_dir = Path(__file__).parent.parent
 sys.path.insert(0, str(parent_dir))
 
-from langgraph_agents import (
+from agents import (
     LangGraphAgents,
     CandidateAssessmentState,
     ProjectAnalysisState,
@@ -24,9 +24,13 @@ except ImportError:
 import api.data_pipeline
 from api.data_pipeline import count_tokens, MAX_EMBEDDING_TOKENS, DatabaseManager
 from api.config import configs
-from client_routes import router as client_router, matching_router
-from chat_routes import router as chat_ws_router
-from developer_routes import router as developer_router
+from routes.client_dashboard_routes import router as client_router, matching_router
+from routes.chat_routes import router as chat_ws_router
+from routes.developer_routes import router as developer_router
+from routes.auth_routes import router as auth_router
+from routes.candidate_qa_routes import router as qa_router
+from routes.job_routes import router as job_router
+from routes.offer_routes import router as offer_router
 from pydantic import BaseModel, Field
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
@@ -116,6 +120,10 @@ app.include_router(client_router)
 app.include_router(matching_router)
 app.include_router(chat_ws_router)
 app.include_router(developer_router)
+app.include_router(auth_router)
+app.include_router(qa_router)
+app.include_router(job_router)
+app.include_router(offer_router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
