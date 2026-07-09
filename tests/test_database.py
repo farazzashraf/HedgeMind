@@ -72,6 +72,14 @@ async def txn_probe_table():
         await session.commit()
 
 
+async def _drain(gen):
+    """Drain an async generator until completion."""
+    try:
+        await gen.asend(None)
+    except StopAsyncIteration:
+        pass
+
+
 @asynccontextmanager
 async def session_context_normal():
     """Drive get_session() in the normal success path (triggers commit)."""
@@ -80,10 +88,7 @@ async def session_context_normal():
     try:
         yield session
     finally:
-        try:
-            await gen.asend(None)
-        except StopAsyncIteration:
-            pass
+        await _drain(gen)
 
 
 @asynccontextmanager
@@ -91,24 +96,15 @@ async def session_context_with_exception():
     """Drive get_session() with an exception path (triggers rollback)."""
     gen = get_session()
     session = await gen.asend(None)
-    exc_to_throw = None
     try:
         yield session
     except Exception as e:
-        exc_to_throw = e
-
-    # Complete the generator
-    if exc_to_throw:
-        try:
-            await gen.athrow(exc_to_throw)
-        except StopAsyncIteration:
-            pass
-        raise exc_to_throw
-    else:
-        try:
-            await gen.asend(None)
-        except StopAsyncIteration:
-            pass
+        # Inject the exception into the generator to trigger rollback.
+        # get_session()'s except block will roll back and re-raise, so the
+        # exception propagates naturally out of athrow(). If the generator
+        # violates its contract and doesn't re-raise, athrow() will raise
+        # StopAsyncIteration instead, causing the test to fail loudly.
+        await gen.athrow(e)
 
 
 # ============================================================================
