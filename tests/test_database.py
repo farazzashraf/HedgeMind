@@ -152,3 +152,25 @@ async def test_get_session_rollback_on_exception(txn_probe_table):
         )
         count = result.scalar_one()
         assert count == 0, "Data should NOT be persisted after get_session() exception and rollback"
+
+
+def test_user_model_table_and_columns():
+    from database.models import User, VALID_ROLES
+
+    assert User.__tablename__ == "users"
+    cols = User.__table__.columns
+    assert cols["email"].unique is True
+    assert cols["email"].nullable is False
+    assert cols["password_hash"].nullable is False
+    assert cols["role"].nullable is False
+    assert VALID_ROLES == ("developer", "client", "admin")
+
+
+def test_refresh_token_model_fk_cascades_to_user():
+    from database.models import RefreshToken
+
+    assert RefreshToken.__tablename__ == "refresh_tokens"
+    fk = list(RefreshToken.__table__.c.user_id.foreign_keys)[0]
+    assert fk.column.table.name == "users"
+    assert fk.ondelete == "CASCADE"
+    assert RefreshToken.__table__.c.revoked.default.arg is False
