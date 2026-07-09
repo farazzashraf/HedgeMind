@@ -1,12 +1,14 @@
 """Tests for the async SQLAlchemy layer and Alembic-managed schema."""
 
 import pytest
+from contextlib import asynccontextmanager
 from sqlalchemy import text
 
 from database.db import (
     engine,
     AsyncSessionLocal,
     get_sync_database_url,
+    get_session,
 )
 
 
@@ -39,3 +41,118 @@ async def test_session_factory_yields_working_session():
     async with AsyncSessionLocal() as session:
         result = await session.execute(text("SELECT current_database()"))
         assert result.scalar_one() == "vetric"
+
+
+# ============================================================================
+# Fixtures and helpers for testing get_session() commit/rollback paths
+# ============================================================================
+
+
+@pytest.fixture
+async def txn_probe_table():
+    """Create and drop the _txn_probe scratch table for transaction tests."""
+    # Create table
+    async with AsyncSessionLocal() as session:
+        await session.execute(text("DROP TABLE IF EXISTS _txn_probe"))
+        await session.execute(
+            text("""
+            CREATE TABLE _txn_probe (
+                id SERIAL PRIMARY KEY,
+                data TEXT NOT NULL
+            )
+        """)
+        )
+        await session.commit()
+
+    yield
+
+    # Cleanup: drop table
+    async with AsyncSessionLocal() as session:
+        await session.execute(text("DROP TABLE IF EXISTS _txn_probe"))
+        await session.commit()
+
+
+@asynccontextmanager
+async def session_context_normal():
+    """Drive get_session() in the normal success path (triggers commit)."""
+    gen = get_session()
+    session = await gen.asend(None)
+    try:
+        yield session
+    finally:
+        try:
+            await gen.asend(None)
+        except StopAsyncIteration:
+            pass
+
+
+@asynccontextmanager
+async def session_context_with_exception():
+    """Drive get_session() with an exception path (triggers rollback)."""
+    gen = get_session()
+    session = await gen.asend(None)
+    exc_to_throw = None
+    try:
+        yield session
+    except Exception as e:
+        exc_to_throw = e
+
+    # Complete the generator
+    if exc_to_throw:
+        try:
+            await gen.athrow(exc_to_throw)
+        except StopAsyncIteration:
+            pass
+        raise exc_to_throw
+    else:
+        try:
+            await gen.asend(None)
+        except StopAsyncIteration:
+            pass
+
+
+# ============================================================================
+# Tests for get_session() transactional behavior
+# ============================================================================
+
+
+@pytest.mark.integration
+async def test_get_session_commits_on_success(txn_probe_table):
+    """Verify that get_session() commits data when consumer completes normally."""
+    # Use get_session to insert data
+    async with session_context_normal() as session:
+        await session.execute(
+            text("INSERT INTO _txn_probe (data) VALUES (:data)"),
+            {"data": "committed_data"},
+        )
+
+    # Verify persistence from a separate connection
+    async with AsyncSessionLocal() as verify_session:
+        result = await verify_session.execute(
+            text("SELECT COUNT(*) FROM _txn_probe WHERE data = :data"),
+            {"data": "committed_data"},
+        )
+        count = result.scalar_one()
+        assert count == 1, "Data should be persisted after normal get_session() completion"
+
+
+@pytest.mark.integration
+async def test_get_session_rollback_on_exception(txn_probe_table):
+    """Verify that get_session() rolls back data when consumer raises an exception."""
+    # Attempt to use get_session with an exception
+    with pytest.raises(ValueError, match="Intentional test error"):
+        async with session_context_with_exception() as session:
+            await session.execute(
+                text("INSERT INTO _txn_probe (data) VALUES (:data)"),
+                {"data": "rolled_back_data"},
+            )
+            raise ValueError("Intentional test error")
+
+    # Verify data was NOT persisted from a separate connection
+    async with AsyncSessionLocal() as verify_session:
+        result = await verify_session.execute(
+            text("SELECT COUNT(*) FROM _txn_probe WHERE data = :data"),
+            {"data": "rolled_back_data"},
+        )
+        count = result.scalar_one()
+        assert count == 0, "Data should NOT be persisted after get_session() exception and rollback"
