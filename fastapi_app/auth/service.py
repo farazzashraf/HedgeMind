@@ -1,7 +1,11 @@
 """Auth database operations against the vetric database.
 
 All functions take an AsyncSession and do NOT commit — the caller owns the
-transaction boundary (endpoints commit; tests commit explicitly).
+transaction boundary (endpoints commit; tests commit explicitly). The one
+exception is the refresh-token reuse (family revocation) branch in
+`rotate_refresh_token`, which durably commits via its own isolated session
+rather than the caller's, since it must take effect even though the caller's
+session is rolled back by the AuthError raised afterward.
 """
 
 import uuid
@@ -11,16 +15,10 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from database.db import AsyncSessionLocal
 from database.models import User, RefreshToken, VALID_ROLES
 from .hashing import hash_password, verify_password
 from .tokens import generate_refresh_token, hash_refresh_token, refresh_token_expiry
-
-# Which profile table + columns each role writes to.
-_PROFILE_TABLE = {
-    "developer": "profiles_candidate",
-    "client": "profiles_clients",
-    "admin": "profiles_admins",
-}
 
 
 class AuthError(Exception):
@@ -122,16 +120,17 @@ async def rotate_refresh_token(session: AsyncSession, *, raw_token: str) -> "tup
         raise AuthError("unknown refresh token")
 
     # Reuse of an already-revoked token => compromise; nuke the whole family.
-    # Committed immediately (rather than left to the caller's transaction):
-    # this is a security event that must take effect even if the caller
-    # never reaches its own commit after the exception below propagates.
+    # This must take effect even though the AuthError raised below causes the
+    # caller's session to be rolled back, so the revocation runs in its own
+    # short-lived session (never the caller's) and is committed durably here.
     if row.revoked:
-        await session.execute(
-            update(RefreshToken)
-            .where(RefreshToken.user_id == row.user_id)
-            .values(revoked=True)
-        )
-        await session.commit()
+        async with AsyncSessionLocal() as revoke_session:
+            await revoke_session.execute(
+                update(RefreshToken)
+                .where(RefreshToken.user_id == row.user_id)
+                .values(revoked=True)
+            )
+            await revoke_session.commit()
         raise AuthError("refresh token reuse detected")
 
     if row.expires_at <= datetime.now(timezone.utc):
