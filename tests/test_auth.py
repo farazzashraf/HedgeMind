@@ -21,3 +21,77 @@ def test_hash_password_salts_are_unique():
 
 def test_verify_password_returns_false_on_malformed_hash():
     assert verify_password("anything", "not-a-real-hash") is False
+
+
+import uuid
+from datetime import datetime, timezone
+
+import pytest
+
+
+def test_get_auth_settings_reads_env(monkeypatch):
+    from auth.config import get_auth_settings
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("ACCESS_TOKEN_TTL_MINUTES", "5")
+    monkeypatch.setenv("REFRESH_TOKEN_TTL_DAYS", "3")
+    monkeypatch.setenv("ADMIN_SIGNUP_CODE", "letmein")
+    s = get_auth_settings()
+    assert s.jwt_secret == "test-secret"
+    assert s.access_ttl_minutes == 5
+    assert s.refresh_ttl_days == 3
+    assert s.admin_signup_code == "letmein"
+    assert s.algorithm == "HS256"
+
+
+def test_get_auth_settings_requires_secret(monkeypatch):
+    from auth.config import get_auth_settings
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    with pytest.raises(RuntimeError):
+        get_auth_settings()
+
+
+def test_access_token_roundtrip(monkeypatch):
+    from auth.tokens import create_access_token, decode_access_token
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    uid = uuid.uuid4()
+    token = create_access_token(uid, "developer")
+    claims = decode_access_token(token)
+    assert claims["sub"] == str(uid)
+    assert claims["role"] == "developer"
+    assert claims["type"] == "access"
+
+
+def test_decode_rejects_tampered_token(monkeypatch):
+    from auth.tokens import create_access_token, decode_access_token, TokenError
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    token = create_access_token(uuid.uuid4(), "client")
+    with pytest.raises(TokenError):
+        decode_access_token(token + "x")
+
+
+def test_decode_rejects_wrong_secret(monkeypatch):
+    from auth.tokens import create_access_token, decode_access_token, TokenError
+    monkeypatch.setenv("JWT_SECRET", "secret-a")
+    token = create_access_token(uuid.uuid4(), "client")
+    monkeypatch.setenv("JWT_SECRET", "secret-b")
+    with pytest.raises(TokenError):
+        decode_access_token(token)
+
+
+def test_refresh_token_hash_is_stable_and_opaque():
+    from auth.tokens import generate_refresh_token, hash_refresh_token
+    raw = generate_refresh_token()
+    assert len(raw) > 20
+    h1 = hash_refresh_token(raw)
+    h2 = hash_refresh_token(raw)
+    assert h1 == h2                      # deterministic
+    assert h1 != raw                     # not plaintext
+    assert len(h1) == 64                 # hex sha-256
+
+
+def test_refresh_token_expiry_is_future_and_tzaware(monkeypatch):
+    from auth.tokens import refresh_token_expiry
+    monkeypatch.setenv("REFRESH_TOKEN_TTL_DAYS", "7")
+    exp = refresh_token_expiry()
+    assert exp.tzinfo is not None
+    assert exp > datetime.now(timezone.utc)
