@@ -16,16 +16,19 @@ def upgrade() -> None:
     op.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto;")
 
     # --- Enum types referenced by schema.sql but never defined there ---
+    # Values must match the vocabularies produced by agents/encoder.py
+    # (VALID_READINESS_LEVELS, VALID_SUPERVISION_LEVELS, VALID_PORTFOLIO_QUALITY),
+    # since encoder output is written directly into these columns.
     op.execute(
         """
         CREATE TYPE public.readiness_level AS ENUM (
-            'junior', 'mid', 'senior'
+            'ready', 'guidance_needed', 'not_ready', 'early_stage'
         );
         CREATE TYPE public.supervision_level AS ENUM (
-            'high', 'moderate', 'low', 'independent'
+            'independent', 'standard', 'active_mentorship', 'learning_focused'
         );
         CREATE TYPE public.portfolio_quality AS ENUM (
-            'weak', 'fair', 'good', 'excellent'
+            'exceptional', 'strong', 'competent', 'junior', 'developing'
         );
         """
     )
