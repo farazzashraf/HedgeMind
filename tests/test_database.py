@@ -193,3 +193,62 @@ def test_refresh_token_model_fk_cascades_to_user():
     assert fk.column.table.name == "users"
     assert fk.ondelete == "CASCADE"
     assert RefreshToken.__table__.c.revoked.default.arg is False
+
+
+EXPECTED_TABLES = {
+    "users",
+    "refresh_tokens",
+    "profiles_candidate",
+    "profiles_clients",
+    "profiles_admins",
+    "candidates",
+    "jobs",
+    "job_candidates",
+    "messages",
+    "notifications",
+}
+
+
+@pytest.mark.integration
+async def test_migration_creates_all_tables():
+    async with engine.connect() as conn:
+        result = await conn.execute(
+            text(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'public'"
+            )
+        )
+        tables = {row[0] for row in result}
+    missing = EXPECTED_TABLES - tables
+    assert not missing, f"missing tables: {missing}"
+
+
+@pytest.mark.integration
+async def test_profiles_candidate_fk_points_at_users_not_auth_users():
+    async with engine.connect() as conn:
+        result = await conn.execute(
+            text(
+                """
+                SELECT ccu.table_name
+                FROM information_schema.table_constraints tc
+                JOIN information_schema.constraint_column_usage ccu
+                  ON tc.constraint_name = ccu.constraint_name
+                WHERE tc.table_name = 'profiles_candidate'
+                  AND tc.constraint_type = 'FOREIGN KEY'
+                """
+            )
+        )
+        assert result.scalar_one() == "users"
+
+
+@pytest.mark.integration
+async def test_github_access_token_column_exists():
+    async with engine.connect() as conn:
+        result = await conn.execute(
+            text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'profiles_candidate' "
+                "AND column_name = 'github_access_token'"
+            )
+        )
+        assert result.scalar_one() == "github_access_token"
