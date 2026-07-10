@@ -1,5 +1,5 @@
 """
-Unit tests for State classes in langgraph_agents.py
+Unit tests for State classes in agents.py
 Tests for ProjectAnalysisState and CandidateAssessmentState
 """
 
@@ -17,7 +17,7 @@ class TestProjectAnalysisState:
 
     def test_create_minimal_state(self):
         """Should create state with only required fields"""
-        from langgraph_agents import ProjectAnalysisState
+        from agents import ProjectAnalysisState
 
         state = ProjectAnalysisState(
             project_id="test_1",
@@ -29,7 +29,7 @@ class TestProjectAnalysisState:
 
     def test_default_values(self):
         """Should have correct default values for optional fields"""
-        from langgraph_agents import ProjectAnalysisState
+        from agents import ProjectAnalysisState
 
         state = ProjectAnalysisState(
             project_id="test_2",
@@ -46,7 +46,7 @@ class TestProjectAnalysisState:
 
     def test_set_blueprint(self):
         """Should allow setting blueprint field"""
-        from langgraph_agents import ProjectAnalysisState
+        from agents import ProjectAnalysisState
 
         state = ProjectAnalysisState(
             project_id="test_3",
@@ -59,7 +59,7 @@ class TestProjectAnalysisState:
 
     def test_add_questions(self):
         """Should allow adding questions to list"""
-        from langgraph_agents import ProjectAnalysisState
+        from agents import ProjectAnalysisState
 
         state = ProjectAnalysisState(
             project_id="test_4",
@@ -74,7 +74,7 @@ class TestProjectAnalysisState:
 
     def test_metadata_storage(self):
         """Should store arbitrary metadata"""
-        from langgraph_agents import ProjectAnalysisState
+        from agents import ProjectAnalysisState
 
         state = ProjectAnalysisState(
             project_id="test_5",
@@ -88,7 +88,7 @@ class TestProjectAnalysisState:
 
     def test_with_documents(self, sample_documents):
         """Should accept documents during initialization"""
-        from langgraph_agents import ProjectAnalysisState
+        from agents import ProjectAnalysisState
 
         state = ProjectAnalysisState(
             project_id="test_6",
@@ -104,7 +104,7 @@ class TestCandidateAssessmentState:
 
     def test_create_minimal_state(self):
         """Should create state with only required fields"""
-        from langgraph_agents import CandidateAssessmentState
+        from agents import CandidateAssessmentState
 
         state = CandidateAssessmentState(
             candidate_id="cand_001"
@@ -114,7 +114,7 @@ class TestCandidateAssessmentState:
 
     def test_default_values(self):
         """Should have correct default values"""
-        from langgraph_agents import CandidateAssessmentState
+        from agents import CandidateAssessmentState
 
         state = CandidateAssessmentState(
             candidate_id="cand_002"
@@ -130,7 +130,7 @@ class TestCandidateAssessmentState:
 
     def test_add_repo_urls(self):
         """Should accept multiple repo URLs"""
-        from langgraph_agents import CandidateAssessmentState
+        from agents import CandidateAssessmentState
 
         state = CandidateAssessmentState(
             candidate_id="cand_003",
@@ -145,7 +145,7 @@ class TestCandidateAssessmentState:
 
     def test_set_error(self):
         """Should allow setting error field"""
-        from langgraph_agents import CandidateAssessmentState
+        from agents import CandidateAssessmentState
 
         state = CandidateAssessmentState(
             candidate_id="cand_004"
@@ -156,7 +156,7 @@ class TestCandidateAssessmentState:
 
     def test_phase_transitions(self):
         """Should allow changing current phase"""
-        from langgraph_agents import CandidateAssessmentState
+        from agents import CandidateAssessmentState
 
         state = CandidateAssessmentState(
             candidate_id="cand_005"
@@ -172,7 +172,7 @@ class TestCandidateAssessmentState:
 
     def test_add_project_states(self, sample_project_state):
         """Should accept project states"""
-        from langgraph_agents import CandidateAssessmentState
+        from agents import CandidateAssessmentState
 
         state = CandidateAssessmentState(
             candidate_id="cand_006"
@@ -184,7 +184,7 @@ class TestCandidateAssessmentState:
 
     def test_encoded_data_structure(self):
         """Should store encoded JSON data"""
-        from langgraph_agents import CandidateAssessmentState
+        from agents import CandidateAssessmentState
 
         state = CandidateAssessmentState(
             candidate_id="cand_007"
@@ -205,7 +205,7 @@ class TestStateIntegration:
 
     def test_candidate_with_multiple_projects(self):
         """Should handle candidate with multiple project states"""
-        from langgraph_agents import CandidateAssessmentState, ProjectAnalysisState
+        from agents import CandidateAssessmentState, ProjectAnalysisState
 
         candidate = CandidateAssessmentState(
             candidate_id="integration_test_001",
@@ -239,7 +239,7 @@ class TestStateIntegration:
 
     def test_state_serialization(self):
         """States should be serializable to dict"""
-        from langgraph_agents import ProjectAnalysisState
+        from agents import ProjectAnalysisState
 
         state = ProjectAnalysisState(
             project_id="serialize_test",
