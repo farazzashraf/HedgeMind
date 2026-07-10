@@ -9,14 +9,16 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fastapi_app"))
+from auth.hashing import hash_password  # noqa: E402
 
 from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 
 from database.db import AsyncSessionLocal  # noqa: E402
 
-# Phase 2 replaces this with a real argon2 hash of "devpassword123".
-SEED_PASSWORD_HASH = "<argon2-placeholder-replaced-in-phase-2>"
+# Phase 2: real bcrypt hash of the shared dev password below.
+SEED_PASSWORD = "devpassword123"
+SEED_PASSWORD_HASH = hash_password(SEED_PASSWORD)
 
 DEVELOPER_EMAIL = "dev@vetrics.test"
 CLIENT_EMAIL = "client@vetrics.test"
@@ -30,7 +32,8 @@ async def _upsert_user(session: AsyncSession, email: str, role: str) -> uuid.UUI
             """
             INSERT INTO users (email, password_hash, role)
             VALUES (:email, :pw, :role)
-            ON CONFLICT (email) DO UPDATE SET role = EXCLUDED.role
+            ON CONFLICT (email) DO UPDATE
+                SET role = EXCLUDED.role, password_hash = EXCLUDED.password_hash
             RETURNING id
             """
         ),

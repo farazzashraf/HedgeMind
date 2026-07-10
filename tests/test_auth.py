@@ -95,3 +95,144 @@ def test_refresh_token_expiry_is_future_and_tzaware(monkeypatch):
     exp = refresh_token_expiry()
     assert exp.tzinfo is not None
     assert exp > datetime.now(timezone.utc)
+
+
+from database.db import AsyncSessionLocal, engine
+from sqlalchemy import text as _sql_text
+
+
+@pytest.fixture(autouse=True)
+async def _dispose_engine_after_async_auth_tests():
+    yield
+    await engine.dispose()
+
+
+async def _delete_user_by_email(email: str):
+    async with AsyncSessionLocal() as s:
+        await s.execute(_sql_text("DELETE FROM users WHERE email = :e"), {"e": email})
+        await s.commit()
+
+
+@pytest.mark.integration
+async def test_create_user_with_profile_creates_user_and_profile(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    from auth import service
+    email = "dev-create@phase2-test.local"
+    await _delete_user_by_email(email)
+    try:
+        async with AsyncSessionLocal() as s:
+            user = await service.create_user_with_profile(
+                s, email=email, password="pw12345", role="developer",
+                first_name="Dev", last_name="Test", extra={},
+            )
+            await s.commit()
+            assert user.email == email
+            assert user.role == "developer"
+            # profile row exists and is linked by id
+            prof = await s.execute(
+                _sql_text("SELECT email FROM profiles_candidate WHERE id = :id"),
+                {"id": user.id},
+            )
+            assert prof.scalar_one() == email
+    finally:
+        await _delete_user_by_email(email)
+
+
+@pytest.mark.integration
+async def test_create_user_duplicate_email_raises(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    from auth import service
+    email = "dup@phase2-test.local"
+    await _delete_user_by_email(email)
+    try:
+        async with AsyncSessionLocal() as s:
+            await service.create_user_with_profile(
+                s, email=email, password="pw", role="client",
+                first_name="C", last_name="One", extra={"company_name": "Acme"},
+            )
+            await s.commit()
+        async with AsyncSessionLocal() as s:
+            with pytest.raises(service.EmailAlreadyExists):
+                await service.create_user_with_profile(
+                    s, email=email, password="pw", role="client",
+                    first_name="C", last_name="Two", extra={"company_name": "Beta"},
+                )
+                await s.commit()
+    finally:
+        await _delete_user_by_email(email)
+
+
+@pytest.mark.integration
+async def test_authenticate_user_success_and_failure(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    from auth import service
+    email = "auth@phase2-test.local"
+    await _delete_user_by_email(email)
+    try:
+        async with AsyncSessionLocal() as s:
+            await service.create_user_with_profile(
+                s, email=email, password="rightpw", role="developer",
+                first_name="A", last_name="U", extra={},
+            )
+            await s.commit()
+        async with AsyncSessionLocal() as s:
+            user = await service.authenticate_user(s, email=email, password="rightpw")
+            assert user.email == email
+        async with AsyncSessionLocal() as s:
+            with pytest.raises(service.AuthError):
+                await service.authenticate_user(s, email=email, password="wrongpw")
+        async with AsyncSessionLocal() as s:
+            with pytest.raises(service.AuthError):
+                await service.authenticate_user(s, email="nobody@phase2-test.local", password="x")
+    finally:
+        await _delete_user_by_email(email)
+
+
+@pytest.mark.integration
+async def test_refresh_token_rotation_and_reuse_defense(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    from auth import service
+    email = "rot@phase2-test.local"
+    await _delete_user_by_email(email)
+    try:
+        async with AsyncSessionLocal() as s:
+            user = await service.create_user_with_profile(
+                s, email=email, password="pw", role="developer",
+                first_name="R", last_name="T", extra={},
+            )
+            await s.commit()
+            uid = user.id
+        from auth.tokens import generate_refresh_token
+        raw = generate_refresh_token()
+        async with AsyncSessionLocal() as s:
+            await service.store_refresh_token(s, user_id=uid, raw_token=raw)
+            await s.commit()
+        # rotate: old token becomes invalid, new one works
+        async with AsyncSessionLocal() as s:
+            rotated_user, new_raw = await service.rotate_refresh_token(s, raw_token=raw)
+            await s.commit()
+            assert rotated_user.id == uid
+            assert new_raw != raw
+        # reusing the old (now revoked) token fails AND nukes the family
+        async with AsyncSessionLocal() as s:
+            with pytest.raises(service.AuthError):
+                await service.rotate_refresh_token(s, raw_token=raw)
+                await s.commit()
+        # after family revocation, even the new token is dead
+        async with AsyncSessionLocal() as s:
+            with pytest.raises(service.AuthError):
+                await service.rotate_refresh_token(s, raw_token=new_raw)
+                await s.commit()
+    finally:
+        await _delete_user_by_email(email)
+
+
+@pytest.mark.integration
+async def test_seeded_developer_can_authenticate(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    from auth import service
+    async with AsyncSessionLocal() as s:
+        user = await service.authenticate_user(
+            s, email="dev@vetrics.test", password="devpassword123"
+        )
+        assert user.role == "developer"
