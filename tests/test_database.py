@@ -252,3 +252,32 @@ async def test_github_access_token_column_exists():
             )
         )
         assert result.scalar_one() == "github_access_token"
+
+
+@pytest.mark.integration
+async def test_seed_is_idempotent_and_links_rows():
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts.seed import seed
+
+    async with AsyncSessionLocal() as session:
+        first = await seed(session)
+        await session.commit()
+        second = await seed(session)
+        await session.commit()
+
+        # Same ids on re-run => idempotent
+        assert first["developer"] == second["developer"]
+        assert first["job"] == second["job"]
+
+        count = await session.execute(text("SELECT count(*) FROM users"))
+        assert count.scalar_one() == 3
+
+        match = await session.execute(
+            text("SELECT candidate_id, job_id FROM job_candidates")
+        )
+        candidate_id, job_id = match.one()
+        assert candidate_id == first["developer"]
+        assert job_id == first["job"]
