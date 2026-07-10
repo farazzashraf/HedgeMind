@@ -46,6 +46,8 @@ services:
       timeout: 5s
       retries: 3
 
+  # NOTE: currently UNUSED. The app talks to a native PostgreSQL 18 server on
+  # localhost:5432; starting this container would conflict on that same port.
   postgres:
     image: postgres:15-alpine
     container_name: vetted-postgres
@@ -53,7 +55,7 @@ services:
       - "5432:5432"
     environment:
       - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=Faraz1234
+      - POSTGRES_PASSWORD=change_me_dev_only
       - POSTGRES_DB=postgres
     volumes:
       - postgres-data:/var/lib/postgresql/data
