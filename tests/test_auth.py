@@ -236,3 +236,111 @@ async def test_seeded_developer_can_authenticate(monkeypatch):
             s, email="dev@vetrics.test", password="devpassword123"
         )
         assert user.role == "developer"
+
+
+import httpx
+from fastapi import FastAPI
+
+
+def _auth_app():
+    from auth.routes import router
+    app = FastAPI()
+    app.include_router(router)
+    return app
+
+
+@pytest.mark.integration
+async def test_signup_then_login_flow(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    email = "endpoint-signup@phase2-test.local"
+    await _delete_user_by_email(email)
+    app = _auth_app()
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            r = await c.post("/api/auth/signup", json={
+                "email": email, "password": "pw123456", "role": "developer",
+                "first_name": "E", "last_name": "P",
+            })
+            assert r.status_code == 201, r.text
+            body = r.json()
+            assert body["token_type"] == "bearer"
+            assert body["user"]["email"] == email
+            assert body["access_token"] and body["refresh_token"]
+
+            r2 = await c.post("/api/auth/login", json={"email": email, "password": "pw123456"})
+            assert r2.status_code == 200, r2.text
+            assert r2.json()["user"]["role"] == "developer"
+
+            r3 = await c.post("/api/auth/login", json={"email": email, "password": "nope"})
+            assert r3.status_code == 401
+    finally:
+        await _delete_user_by_email(email)
+
+
+@pytest.mark.integration
+async def test_signup_duplicate_returns_409(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    email = "endpoint-dup@phase2-test.local"
+    await _delete_user_by_email(email)
+    app = _auth_app()
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            payload = {"email": email, "password": "pw", "role": "client",
+                       "first_name": "C", "last_name": "D", "company_name": "Acme"}
+            assert (await c.post("/api/auth/signup", json=payload)).status_code == 201
+            assert (await c.post("/api/auth/signup", json=payload)).status_code == 409
+    finally:
+        await _delete_user_by_email(email)
+
+
+@pytest.mark.integration
+async def test_admin_signup_requires_code(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("ADMIN_SIGNUP_CODE", "the-code")
+    email = "endpoint-admin@phase2-test.local"
+    await _delete_user_by_email(email)
+    app = _auth_app()
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            bad = await c.post("/api/auth/signup", json={
+                "email": email, "password": "pw", "role": "admin",
+                "first_name": "A", "last_name": "D", "admin_code": "wrong"})
+            assert bad.status_code == 403
+            good = await c.post("/api/auth/signup", json={
+                "email": email, "password": "pw", "role": "admin",
+                "first_name": "A", "last_name": "D", "admin_code": "the-code"})
+            assert good.status_code == 201, good.text
+    finally:
+        await _delete_user_by_email(email)
+
+
+@pytest.mark.integration
+async def test_refresh_rotates_and_logout_revokes(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    email = "endpoint-refresh@phase2-test.local"
+    await _delete_user_by_email(email)
+    app = _auth_app()
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            signup = (await c.post("/api/auth/signup", json={
+                "email": email, "password": "pw", "role": "developer",
+                "first_name": "R", "last_name": "F"})).json()
+            old_refresh = signup["refresh_token"]
+
+            rot = await c.post("/api/auth/refresh", json={"refresh_token": old_refresh})
+            assert rot.status_code == 200, rot.text
+            new_refresh = rot.json()["refresh_token"]
+            assert new_refresh != old_refresh
+
+            # old refresh now rejected
+            assert (await c.post("/api/auth/refresh", json={"refresh_token": old_refresh})).status_code == 401
+
+            # logout revokes the new one
+            assert (await c.post("/api/auth/logout", json={"refresh_token": new_refresh})).status_code == 200
+            assert (await c.post("/api/auth/refresh", json={"refresh_token": new_refresh})).status_code == 401
+    finally:
+        await _delete_user_by_email(email)
