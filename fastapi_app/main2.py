@@ -31,6 +31,8 @@ from routes.auth_routes import router as auth_router
 from routes.candidate_qa_routes import router as qa_router
 from routes.job_routes import router as job_router
 from routes.offer_routes import router as offer_router
+from auth import router as auth_router_v2
+from auth.dependencies import get_current_user
 from pydantic import BaseModel, Field
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
@@ -43,6 +45,7 @@ from fastapi import (
     WebSocketDisconnect,
     BackgroundTasks,
     Request,
+    Depends,
 )
 from dotenv import load_dotenv
 from typing import Any, Dict, List, Optional
@@ -116,14 +119,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.include_router(client_router)
-app.include_router(matching_router)
-app.include_router(chat_ws_router)
-app.include_router(developer_router)
-app.include_router(auth_router)
-app.include_router(qa_router)
-app.include_router(job_router)
-app.include_router(offer_router)
+_protected = [Depends(get_current_user)]
+
+app.include_router(auth_router_v2)                                   # public: /api/auth/*
+app.include_router(client_router, dependencies=_protected)
+app.include_router(matching_router, dependencies=_protected)
+app.include_router(chat_ws_router)                                   # WS auth handled in-router
+app.include_router(developer_router, dependencies=_protected)
+app.include_router(auth_router, dependencies=_protected)             # legacy github-revoke router
+app.include_router(qa_router, dependencies=_protected)
+app.include_router(job_router, dependencies=_protected)
+app.include_router(offer_router, dependencies=_protected)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
@@ -313,7 +319,7 @@ async def run_assessment(assessment_id: str, repo_urls: List[str], candidate_id:
 # ============================================================================
 
 @app.post("/analyze-portfolio")
-async def analyze_portfolio(request: AnalyzePortfolioRequest):
+async def analyze_portfolio(request: AnalyzePortfolioRequest, _user=Depends(get_current_user)):
     """Primary endpoint for React Frontend"""
     assessment_id = str(uuid.uuid4())[:8]
     
@@ -345,7 +351,7 @@ async def analyze_portfolio(request: AnalyzePortfolioRequest):
 
 # 🚨 CORRECTED: Only ONE endpoint definition for getting status
 @app.get("/api/assessments/{assessment_id}")
-async def get_assessment_status(assessment_id: str):
+async def get_assessment_status(assessment_id: str, _user=Depends(get_current_user)):
     """Get current assessment status including the final result."""
     if assessment_id not in assessments:
         raise HTTPException(status_code=404, detail="Assessment not found")
@@ -362,7 +368,7 @@ async def get_assessment_status(assessment_id: str):
     }
 
 @app.post("/api/assessments/{assessment_id}/stop")
-async def stop_assessment(assessment_id: str):
+async def stop_assessment(assessment_id: str, _user=Depends(get_current_user)):
     if assessment_id in tasks:
         tasks[assessment_id].cancel()
         assessments[assessment_id]["status"] = "stopped"
@@ -370,7 +376,7 @@ async def stop_assessment(assessment_id: str):
     raise HTTPException(status_code=404, detail="Task not running")
 
 @app.get("/api/candidates/{candidate_id}/qdrant-content")
-async def get_qdrant_content(candidate_id: str):
+async def get_qdrant_content(candidate_id: str, _user=Depends(get_current_user)):
     """Retrieve all context from Qdrant for a candidate"""
     if not get_qdrant_client:
         raise HTTPException(status_code=500, detail="Qdrant client not available")
