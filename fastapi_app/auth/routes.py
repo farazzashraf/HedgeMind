@@ -4,9 +4,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.db import get_session
-from database.models import VALID_ROLES
+from database.models import User, VALID_ROLES
 from . import service
 from .config import get_auth_settings
+from .dependencies import get_current_user
 from .schemas import LoginRequest, RefreshRequest, SignupRequest, TokenResponse, UserResponse
 from .tokens import create_access_token, generate_refresh_token
 
@@ -68,3 +69,8 @@ async def refresh(body: RefreshRequest, session: AsyncSession = Depends(get_sess
 async def logout(body: RefreshRequest, session: AsyncSession = Depends(get_session)):
     await service.revoke_refresh_token(session, raw_token=body.refresh_token)
     return {"status": "ok"}
+
+
+@router.get("/me", response_model=UserResponse)
+async def me(user: User = Depends(get_current_user)):
+    return UserResponse(id=str(user.id), email=user.email, role=user.role)

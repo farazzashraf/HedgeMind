@@ -344,3 +344,63 @@ async def test_refresh_rotates_and_logout_revokes(monkeypatch):
             assert (await c.post("/api/auth/refresh", json={"refresh_token": new_refresh})).status_code == 401
     finally:
         await _delete_user_by_email(email)
+
+
+@pytest.mark.integration
+async def test_me_requires_valid_token(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    email = "endpoint-me@phase2-test.local"
+    await _delete_user_by_email(email)
+    app = _auth_app()
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            signup = (await c.post("/api/auth/signup", json={
+                "email": email, "password": "pw", "role": "developer",
+                "first_name": "M", "last_name": "E"})).json()
+            access = signup["access_token"]
+
+            # no token -> 401
+            assert (await c.get("/api/auth/me")).status_code == 401
+            # bad token -> 401
+            assert (await c.get("/api/auth/me",
+                    headers={"Authorization": "Bearer garbage"})).status_code == 401
+            # good token -> 200 with the right user
+            ok = await c.get("/api/auth/me", headers={"Authorization": f"Bearer {access}"})
+            assert ok.status_code == 200, ok.text
+            assert ok.json()["email"] == email
+    finally:
+        await _delete_user_by_email(email)
+
+
+@pytest.mark.integration
+async def test_require_role_blocks_wrong_role(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    email = "endpoint-role@phase2-test.local"
+    await _delete_user_by_email(email)
+    from auth.dependencies import require_role, get_current_user
+    from fastapi import Depends, FastAPI
+    app = _auth_app()
+
+    @app.get("/only-clients")
+    async def only_clients(user=Depends(require_role("client"))):
+        return {"ok": True}
+
+    @app.get("/any-user")
+    async def any_user(user=Depends(get_current_user)):
+        return {"role": user.role}
+
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            signup = (await c.post("/api/auth/signup", json={
+                "email": email, "password": "pw", "role": "developer",
+                "first_name": "D", "last_name": "R"})).json()
+            access = signup["access_token"]
+            h = {"Authorization": f"Bearer {access}"}
+            # developer hitting a client-only route -> 403
+            assert (await c.get("/only-clients", headers=h)).status_code == 403
+            # developer hitting an any-user route -> 200
+            assert (await c.get("/any-user", headers=h)).status_code == 200
+    finally:
+        await _delete_user_by_email(email)
