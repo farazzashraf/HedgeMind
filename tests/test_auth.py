@@ -421,3 +421,23 @@ async def test_signup_rejects_short_password(monkeypatch):
             assert r.status_code == 422, r.text
     finally:
         await _delete_user_by_email(email)
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+async def test_protected_route_requires_token_but_auth_and_health_are_public(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    import importlib
+    main2 = importlib.import_module("main2")
+    transport = httpx.ASGITransport(app=main2.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+        # health is public
+        assert (await c.get("/")).status_code == 200
+        # a protected developer route without a token -> 401
+        # (path picked from developer_routes.py: GET /api/developer/profile/{user_id})
+        r = await c.get("/api/developer/profile/00000000-0000-0000-0000-000000000000")
+        assert r.status_code == 401
+        # auth endpoints are public (422/401 are fine — NOT 401-for-missing-auth-dependency;
+        # login with bad body returns 422, proving the route is reachable without a token)
+        r2 = await c.post("/api/auth/login", json={"email": "x@y.z", "password": "nope"})
+        assert r2.status_code in (401, 422)

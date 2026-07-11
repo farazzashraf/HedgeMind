@@ -4,6 +4,7 @@ from datetime import datetime
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from typing import Dict, List
 from database.supabase_client import SupabaseClient
+from auth.dependencies import authenticate_websocket
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ws", tags=["chat"])
@@ -35,6 +36,11 @@ manager = ConnectionManager()
 
 @router.websocket("/chat/{match_id}")
 async def websocket_chat(websocket: WebSocket, match_id: str):
+    user = await authenticate_websocket(websocket)
+    if user is None:
+        await websocket.close(code=1008)  # policy violation
+        return
+
     await manager.connect(websocket, match_id)
     db = SupabaseClient()
     
