@@ -1,11 +1,11 @@
 """Pydantic request/response models for auth endpoints."""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class SignupRequest(BaseModel):
     email: str
-    password: str
+    password: str = Field(min_length=6)
     role: str
     first_name: str
     last_name: str

@@ -287,7 +287,7 @@ async def test_signup_duplicate_returns_409(monkeypatch):
     transport = httpx.ASGITransport(app=app)
     try:
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
-            payload = {"email": email, "password": "pw", "role": "client",
+            payload = {"email": email, "password": "pw123456", "role": "client",
                        "first_name": "C", "last_name": "D", "company_name": "Acme"}
             assert (await c.post("/api/auth/signup", json=payload)).status_code == 201
             assert (await c.post("/api/auth/signup", json=payload)).status_code == 409
@@ -306,11 +306,11 @@ async def test_admin_signup_requires_code(monkeypatch):
     try:
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
             bad = await c.post("/api/auth/signup", json={
-                "email": email, "password": "pw", "role": "admin",
+                "email": email, "password": "pw123456", "role": "admin",
                 "first_name": "A", "last_name": "D", "admin_code": "wrong"})
             assert bad.status_code == 403
             good = await c.post("/api/auth/signup", json={
-                "email": email, "password": "pw", "role": "admin",
+                "email": email, "password": "pw123456", "role": "admin",
                 "first_name": "A", "last_name": "D", "admin_code": "the-code"})
             assert good.status_code == 201, good.text
     finally:
@@ -327,7 +327,7 @@ async def test_refresh_rotates_and_logout_revokes(monkeypatch):
     try:
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
             signup = (await c.post("/api/auth/signup", json={
-                "email": email, "password": "pw", "role": "developer",
+                "email": email, "password": "pw123456", "role": "developer",
                 "first_name": "R", "last_name": "F"})).json()
             old_refresh = signup["refresh_token"]
 
@@ -356,7 +356,7 @@ async def test_me_requires_valid_token(monkeypatch):
     try:
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
             signup = (await c.post("/api/auth/signup", json={
-                "email": email, "password": "pw", "role": "developer",
+                "email": email, "password": "pw123456", "role": "developer",
                 "first_name": "M", "last_name": "E"})).json()
             access = signup["access_token"]
 
@@ -394,7 +394,7 @@ async def test_require_role_blocks_wrong_role(monkeypatch):
     try:
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
             signup = (await c.post("/api/auth/signup", json={
-                "email": email, "password": "pw", "role": "developer",
+                "email": email, "password": "pw123456", "role": "developer",
                 "first_name": "D", "last_name": "R"})).json()
             access = signup["access_token"]
             h = {"Authorization": f"Bearer {access}"}
@@ -402,5 +402,22 @@ async def test_require_role_blocks_wrong_role(monkeypatch):
             assert (await c.get("/only-clients", headers=h)).status_code == 403
             # developer hitting an any-user route -> 200
             assert (await c.get("/any-user", headers=h)).status_code == 200
+    finally:
+        await _delete_user_by_email(email)
+
+
+@pytest.mark.integration
+async def test_signup_rejects_short_password(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    email = "endpoint-shortpw@phase2-test.local"
+    await _delete_user_by_email(email)
+    app = _auth_app()
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            r = await c.post("/api/auth/signup", json={
+                "email": email, "password": "short", "role": "developer",
+                "first_name": "S", "last_name": "P"})
+            assert r.status_code == 422, r.text
     finally:
         await _delete_user_by_email(email)
