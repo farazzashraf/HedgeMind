@@ -31,12 +31,12 @@ import pytest
 
 def test_get_auth_settings_reads_env(monkeypatch):
     from auth.config import get_auth_settings
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     monkeypatch.setenv("ACCESS_TOKEN_TTL_MINUTES", "5")
     monkeypatch.setenv("REFRESH_TOKEN_TTL_DAYS", "3")
     monkeypatch.setenv("ADMIN_SIGNUP_CODE", "letmein")
     s = get_auth_settings()
-    assert s.jwt_secret == "test-secret"
+    assert s.jwt_secret == "test-secret-value-not-a-placeholder"
     assert s.access_ttl_minutes == 5
     assert s.refresh_ttl_days == 3
     assert s.admin_signup_code == "letmein"
@@ -50,9 +50,16 @@ def test_get_auth_settings_requires_secret(monkeypatch):
         get_auth_settings()
 
 
+def test_get_auth_settings_rejects_placeholder_secret(monkeypatch):
+    from auth.config import get_auth_settings
+    monkeypatch.setenv("JWT_SECRET", "change_me_generate_a_long_random_secret")
+    with pytest.raises(RuntimeError):
+        get_auth_settings()
+
+
 def test_access_token_roundtrip(monkeypatch):
     from auth.tokens import create_access_token, decode_access_token
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     uid = uuid.uuid4()
     token = create_access_token(uid, "developer")
     claims = decode_access_token(token)
@@ -63,7 +70,7 @@ def test_access_token_roundtrip(monkeypatch):
 
 def test_decode_rejects_tampered_token(monkeypatch):
     from auth.tokens import create_access_token, decode_access_token, TokenError
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     token = create_access_token(uuid.uuid4(), "client")
     with pytest.raises(TokenError):
         decode_access_token(token + "x")
@@ -71,9 +78,9 @@ def test_decode_rejects_tampered_token(monkeypatch):
 
 def test_decode_rejects_wrong_secret(monkeypatch):
     from auth.tokens import create_access_token, decode_access_token, TokenError
-    monkeypatch.setenv("JWT_SECRET", "secret-a")
+    monkeypatch.setenv("JWT_SECRET", "secret-a-long-enough-value")
     token = create_access_token(uuid.uuid4(), "client")
-    monkeypatch.setenv("JWT_SECRET", "secret-b")
+    monkeypatch.setenv("JWT_SECRET", "secret-b-long-enough-value")
     with pytest.raises(TokenError):
         decode_access_token(token)
 
@@ -115,7 +122,7 @@ async def _delete_user_by_email(email: str):
 
 @pytest.mark.integration
 async def test_create_user_with_profile_creates_user_and_profile(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     from auth import service
     email = "dev-create@phase2-test.local"
     await _delete_user_by_email(email)
@@ -140,7 +147,7 @@ async def test_create_user_with_profile_creates_user_and_profile(monkeypatch):
 
 @pytest.mark.integration
 async def test_create_user_duplicate_email_raises(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     from auth import service
     email = "dup@phase2-test.local"
     await _delete_user_by_email(email)
@@ -164,7 +171,7 @@ async def test_create_user_duplicate_email_raises(monkeypatch):
 
 @pytest.mark.integration
 async def test_authenticate_user_success_and_failure(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     from auth import service
     email = "auth@phase2-test.local"
     await _delete_user_by_email(email)
@@ -190,7 +197,7 @@ async def test_authenticate_user_success_and_failure(monkeypatch):
 
 @pytest.mark.integration
 async def test_refresh_token_rotation_and_reuse_defense(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     from auth import service
     email = "rot@phase2-test.local"
     await _delete_user_by_email(email)
@@ -229,7 +236,7 @@ async def test_refresh_token_rotation_and_reuse_defense(monkeypatch):
 
 @pytest.mark.integration
 async def test_seeded_developer_can_authenticate(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     from auth import service
     async with AsyncSessionLocal() as s:
         user = await service.authenticate_user(
@@ -251,7 +258,7 @@ def _auth_app():
 
 @pytest.mark.integration
 async def test_signup_then_login_flow(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     email = "endpoint-signup@phase2-test.local"
     await _delete_user_by_email(email)
     app = _auth_app()
@@ -280,7 +287,7 @@ async def test_signup_then_login_flow(monkeypatch):
 
 @pytest.mark.integration
 async def test_signup_duplicate_returns_409(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     email = "endpoint-dup@phase2-test.local"
     await _delete_user_by_email(email)
     app = _auth_app()
@@ -297,7 +304,7 @@ async def test_signup_duplicate_returns_409(monkeypatch):
 
 @pytest.mark.integration
 async def test_admin_signup_requires_code(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     monkeypatch.setenv("ADMIN_SIGNUP_CODE", "the-code")
     email = "endpoint-admin@phase2-test.local"
     await _delete_user_by_email(email)
@@ -319,7 +326,7 @@ async def test_admin_signup_requires_code(monkeypatch):
 
 @pytest.mark.integration
 async def test_refresh_rotates_and_logout_revokes(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     email = "endpoint-refresh@phase2-test.local"
     await _delete_user_by_email(email)
     app = _auth_app()
@@ -348,7 +355,7 @@ async def test_refresh_rotates_and_logout_revokes(monkeypatch):
 
 @pytest.mark.integration
 async def test_me_requires_valid_token(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     email = "endpoint-me@phase2-test.local"
     await _delete_user_by_email(email)
     app = _auth_app()
@@ -375,7 +382,7 @@ async def test_me_requires_valid_token(monkeypatch):
 
 @pytest.mark.integration
 async def test_require_role_blocks_wrong_role(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     email = "endpoint-role@phase2-test.local"
     await _delete_user_by_email(email)
     from auth.dependencies import require_role, get_current_user
@@ -408,7 +415,7 @@ async def test_require_role_blocks_wrong_role(monkeypatch):
 
 @pytest.mark.integration
 async def test_signup_rejects_short_password(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     email = "endpoint-shortpw@phase2-test.local"
     await _delete_user_by_email(email)
     app = _auth_app()
@@ -424,9 +431,28 @@ async def test_signup_rejects_short_password(monkeypatch):
 
 
 @pytest.mark.integration
+async def test_signup_rejects_overlong_password(monkeypatch):
+    """bcrypt 5 RAISES above 72 bytes (it does not truncate), so the schema must
+    reject long passwords with 422 rather than let hash_password() 500."""
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
+    email = "endpoint-longpw@phase2-test.local"
+    await _delete_user_by_email(email)
+    app = _auth_app()
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            r = await c.post("/api/auth/signup", json={
+                "email": email, "password": "a" * 73, "role": "developer",
+                "first_name": "L", "last_name": "P"})
+            assert r.status_code == 422, r.text
+    finally:
+        await _delete_user_by_email(email)
+
+
+@pytest.mark.integration
 @pytest.mark.slow
 async def test_protected_route_requires_token_but_auth_and_health_are_public(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-secret-value-not-a-placeholder")
     import importlib
     main2 = importlib.import_module("main2")
     transport = httpx.ASGITransport(app=main2.app)

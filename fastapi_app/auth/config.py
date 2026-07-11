@@ -8,6 +8,9 @@ import os
 from dataclasses import dataclass
 
 
+_PLACEHOLDER_SECRETS = {"change_me_generate_a_long_random_secret", "changeme", "secret"}
+
+
 @dataclass(frozen=True)
 class AuthSettings:
     jwt_secret: str
@@ -21,6 +24,12 @@ def get_auth_settings() -> AuthSettings:
     secret = os.getenv("JWT_SECRET")
     if not secret:
         raise RuntimeError("JWT_SECRET is not set")
+    if secret in _PLACEHOLDER_SECRETS:
+        raise RuntimeError(
+            "JWT_SECRET is still the example placeholder. Generate one: openssl rand -hex 32"
+        )
+    if len(secret) < 16:
+        raise RuntimeError("JWT_SECRET is too short (need >= 16 chars); generate: openssl rand -hex 32")
     return AuthSettings(
         jwt_secret=secret,
         access_ttl_minutes=int(os.getenv("ACCESS_TOKEN_TTL_MINUTES", "15")),

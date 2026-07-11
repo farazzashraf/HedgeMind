@@ -4,6 +4,7 @@ Run: python scripts/seed.py   (from portfolio-analyzer/, venv active)
 """
 
 import asyncio
+import os
 import sys
 import uuid
 from pathlib import Path
@@ -145,6 +146,11 @@ async def seed(session: AsyncSession) -> dict[str, uuid.UUID]:
 
 
 async def main() -> None:
+    if os.getenv("ENVIRONMENT", "development").lower() != "development":
+        raise SystemExit(
+            "Refusing to seed: ENVIRONMENT is not 'development'. "
+            "This script creates accounts with a publicly-known password."
+        )
     async with AsyncSessionLocal() as session:
         ids = await seed(session)
         await session.commit()

@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 class SignupRequest(BaseModel):
     email: str
-    password: str = Field(min_length=6)
+    password: str = Field(min_length=6, max_length=72)
     role: str
     first_name: str
     last_name: str
