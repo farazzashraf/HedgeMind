@@ -38,6 +38,7 @@ manager = ConnectionManager()
 async def websocket_chat(websocket: WebSocket, match_id: str):
     user = await authenticate_websocket(websocket)
     if user is None:
+        await websocket.accept()
         await websocket.close(code=1008)  # policy violation
         return
 

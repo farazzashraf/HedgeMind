@@ -437,7 +437,26 @@ async def test_protected_route_requires_token_but_auth_and_health_are_public(mon
         # (path picked from developer_routes.py: GET /api/developer/profile/{user_id})
         r = await c.get("/api/developer/profile/00000000-0000-0000-0000-000000000000")
         assert r.status_code == 401
-        # auth endpoints are public (422/401 are fine — NOT 401-for-missing-auth-dependency;
-        # login with bad body returns 422, proving the route is reachable without a token)
-        r2 = await c.post("/api/auth/login", json={"email": "x@y.z", "password": "nope"})
-        assert r2.status_code in (401, 422)
+        # Reachability probe: a body missing a required field triggers Pydantic 422,
+        # which is only possible if the route was reached WITHOUT an auth dependency.
+        # If auth_router_v2 were ever wrongly protected, get_current_user would return
+        # 401 before validation ran — so 422 (and not 401) proves the route is public.
+        r2 = await c.post("/api/auth/login", json={"email": "x@y.z"})  # no "password"
+        assert r2.status_code == 422, r2.text
+
+
+@pytest.mark.slow
+def test_websocket_rejects_missing_token():
+    """An unauthenticated WS connection must be rejected with close code 1008
+    (policy violation), not silently upgraded. Covers the chat_routes.py fix
+    where the socket is now accepted before the 1008 close so uvicorn actually
+    puts the close code on the wire (see chat_routes.py websocket_chat)."""
+    from fastapi.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+    import importlib
+    main2 = importlib.import_module("main2")
+    client = TestClient(main2.app)
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/ws/chat/test-match-id") as ws:
+            ws.receive_text()
+    assert exc_info.value.code == 1008
